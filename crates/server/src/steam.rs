@@ -505,7 +505,10 @@ pub fn merge_steam_game_entry(
             .max(existing.playtime_minutes)
             .max(existing.base_playtime_minutes);
 
-        existing.last_played = match (incoming_last_played, existing.last_played) {
+        existing.last_played = match (
+            incoming_last_played,
+            existing.last_played.filter(|&t| t > 0),
+        ) {
             (Some(a), Some(b)) => Some(a.max(b)),
             (Some(a), None) => Some(a),
             (None, b) => b,
@@ -1062,5 +1065,51 @@ mod tests {
         let manual = db.games.get("custom-manual").unwrap();
         assert_eq!(manual.playtime_minutes, 5400);
         assert_eq!(manual.source, "manual");
+    }
+
+    #[test]
+    fn test_merge_steam_game_imports_last_played_cleanly() {
+        let mut db = LibraryDatabase {
+            version: 1,
+            last_updated: 1000,
+            preferences: Default::default(),
+            manual_games: Vec::new(),
+            games: HashMap::new(),
+        };
+
+        let new_played = SteamOwnedGame {
+            appid: 730,
+            name: Some("Counter-Strike 2".to_string()),
+            playtime_forever: Some(120),
+            rtime_last_played: Some(1735000000),
+            has_community_visible_stats: Some(false),
+            img_icon_url: None,
+        };
+        let never_played = SteamOwnedGame {
+            appid: 440,
+            name: Some("Team Fortress 2".to_string()),
+            playtime_forever: Some(0),
+            rtime_last_played: Some(0),
+            has_community_visible_stats: Some(false),
+            img_icon_url: None,
+        };
+
+        merge_steam_game_entry(&mut db, &new_played, None, 1735000100);
+        merge_steam_game_entry(&mut db, &never_played, None, 1735000100);
+
+        assert_eq!(db.games.get("730").unwrap().last_played, Some(1735000000));
+        assert_eq!(db.games.get("440").unwrap().last_played, None);
+
+        // Merging an older or zero timestamp does not regress last_played
+        let older = SteamOwnedGame {
+            appid: 730,
+            name: Some("Counter-Strike 2".to_string()),
+            playtime_forever: Some(150),
+            rtime_last_played: Some(1734000000),
+            has_community_visible_stats: Some(false),
+            img_icon_url: None,
+        };
+        merge_steam_game_entry(&mut db, &older, None, 1735000200);
+        assert_eq!(db.games.get("730").unwrap().last_played, Some(1735000000));
     }
 }

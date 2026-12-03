@@ -28,11 +28,11 @@ impl PassportTheme {
 
     pub fn name(&self) -> &'static str {
         match self {
-            PassportTheme::CyberpunkCyan => "Cyberpunk Cyan (Palworld Style)",
-            PassportTheme::TrophyGold => "Trophy Gold",
-            PassportTheme::BloodborneCrimson => "Bloodborne Crimson",
-            PassportTheme::EmeraldMatrix => "Emerald Matrix",
-            PassportTheme::SteamPurple => "Neon Violet",
+            PassportTheme::CyberpunkCyan => "Blue",
+            PassportTheme::TrophyGold => "Gold",
+            PassportTheme::BloodborneCrimson => "Red",
+            PassportTheme::EmeraldMatrix => "Green",
+            PassportTheme::SteamPurple => "Purple",
         }
     }
 
@@ -67,12 +67,12 @@ impl PassportTheme {
     }
 
     pub fn parse_theme(s: &str) -> Self {
-        match s.to_ascii_lowercase().as_str() {
+        match s.trim().to_ascii_lowercase().as_str() {
             "trophygold" | "gold" => PassportTheme::TrophyGold,
-            "bloodbornecrimson" | "crimson" | "bloodborne" => PassportTheme::BloodborneCrimson,
-            "emeraldmatrix" | "emerald" | "matrix" => PassportTheme::EmeraldMatrix,
+            "bloodbornecrimson" | "red" | "crimson" | "bloodborne" => PassportTheme::BloodborneCrimson,
+            "emeraldmatrix" | "green" | "emerald" | "matrix" => PassportTheme::EmeraldMatrix,
             "steampurple" | "purple" | "violet" | "neon" => PassportTheme::SteamPurple,
-            _ => PassportTheme::CyberpunkCyan,
+            "cyberpunkcyan" | "blue" | "cyan" | "cyberpunk" | _ => PassportTheme::CyberpunkCyan,
         }
     }
 }
@@ -676,5 +676,28 @@ mod tests {
         assert!(svg.contains("&lt;ARCADE&gt;"));
         assert!(svg.contains("&lt;Pro&gt;"));
         assert!(!svg.contains("Player & Co <Pro>")); // Raw unescaped string must not appear
+    }
+
+    #[test]
+    fn test_passport_theme_names_and_parsing() {
+        assert_eq!(PassportTheme::CyberpunkCyan.name(), "Blue");
+        assert_eq!(PassportTheme::TrophyGold.name(), "Gold");
+        assert_eq!(PassportTheme::BloodborneCrimson.name(), "Red");
+        assert_eq!(PassportTheme::EmeraldMatrix.name(), "Green");
+        assert_eq!(PassportTheme::SteamPurple.name(), "Purple");
+
+        for s in ["blue", "cyan", "cyberpunk", "Blue", "unknown"] {
+            assert_eq!(PassportTheme::parse_theme(s), PassportTheme::CyberpunkCyan);
+        }
+        assert_eq!(PassportTheme::parse_theme("gold"), PassportTheme::TrophyGold);
+        for s in ["red", "crimson", "bloodborne", "RED"] {
+            assert_eq!(PassportTheme::parse_theme(s), PassportTheme::BloodborneCrimson);
+        }
+        for s in ["green", "emerald", "matrix"] {
+            assert_eq!(PassportTheme::parse_theme(s), PassportTheme::EmeraldMatrix);
+        }
+        for s in ["purple", "violet", "neon"] {
+            assert_eq!(PassportTheme::parse_theme(s), PassportTheme::SteamPurple);
+        }
     }
 }

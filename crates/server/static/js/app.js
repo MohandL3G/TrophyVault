@@ -16,15 +16,19 @@ function formatTrophyUnlockTime(ts) {
   if (!ts) return null;
   let dateObj = null;
   if (typeof ts === 'number') {
+    if (ts <= 0) return null;
     const ms = ts > 1e11 ? ts : ts * 1000;
     dateObj = new Date(ms);
   } else if (typeof ts === 'string') {
-    const num = Number(ts);
-    if (!isNaN(num) && num > 0) {
+    const trimmed = ts.trim();
+    if (!trimmed) return null;
+    const num = Number(trimmed);
+    if (!isNaN(num)) {
+      if (num <= 0) return null;
       const ms = num > 1e11 ? num : num * 1000;
       dateObj = new Date(ms);
     } else {
-      dateObj = new Date(ts);
+      dateObj = new Date(trimmed);
     }
   }
   if (!dateObj || isNaN(dateObj.getTime())) return null;
@@ -55,7 +59,7 @@ class TrophyVaultApp {
     this.avatarBlobReady = false;
 
     // Share & Embed State
-    this.embedTheme = 'cyberpunk';
+    this.embedTheme = 'blue';
     this.embedFormat = 'passport'; // 'passport' | 'badge' | 'single'
     this.embedAppid = '';
 
@@ -69,7 +73,6 @@ class TrophyVaultApp {
     // Cache DOM Elements
     this.dom = {
       personaChip: document.getElementById('personaChip'),
-      avatarTrigger: document.getElementById('avatarTrigger'),
       personaAvatarImg: document.getElementById('personaAvatarImg'),
       personaInitial: document.getElementById('personaInitial'),
       personaLabel: document.getElementById('personaLabel'),
@@ -104,40 +107,32 @@ class TrophyVaultApp {
       emptyState: document.getElementById('emptyState'),
       emptySyncSteamBtn: document.getElementById('emptySyncSteamBtn'),
       emptyRetryBtn: document.getElementById('emptyRetryBtn'),
+      appVersionBadge: document.getElementById('appVersionBadge'),
 
-      // Settings Modal
+      // Settings Modal (includes Profile & Avatar)
       settingsModal: document.getElementById('settingsModal'),
       settingsModalCloseBtn: document.getElementById('settingsModalCloseBtn'),
       settingsCancelBtn: document.getElementById('settingsCancelBtn'),
       settingsSaveBtn: document.getElementById('settingsSaveBtn'),
       settingsForceSyncBtn: document.getElementById('settingsForceSyncBtn'),
-      steamKeyStatusPill: document.getElementById('steamKeyStatusPill'),
-      crStatusPill: document.getElementById('crStatusPill'),
-      settingsSteamId: document.getElementById('settingsSteamId'),
-      settingsSteamIdSource: document.getElementById('settingsSteamIdSource'),
-      settingsCooldownSecs: document.getElementById('settingsCooldownSecs'),
-      settingsCooldownSource: document.getElementById('settingsCooldownSource'),
-      settingsSteamApiKey: document.getElementById('settingsSteamApiKey'),
-      settingsSteamKeySource: document.getElementById('settingsSteamKeySource'),
-      steamSyncMetaText: document.getElementById('steamSyncMetaText'),
-      settingsCrUrl: document.getElementById('settingsCrUrl'),
-      settingsCrUrlSource: document.getElementById('settingsCrUrlSource'),
-      settingsCrKey: document.getElementById('settingsCrKey'),
-      settingsCrKeySource: document.getElementById('settingsCrKeySource'),
-      settingsAdminPassword: document.getElementById('settingsAdminPassword'),
-
-      // Avatar Modal
-      avatarModal: document.getElementById('avatarModal'),
-      avatarModalCloseBtn: document.getElementById('avatarModalCloseBtn'),
+      settingsUsername: document.getElementById('settingsUsername'),
+      settingsSlogan: document.getElementById('settingsSlogan'),
       avatarDropZone: document.getElementById('avatarDropZone'),
       avatarCanvas: document.getElementById('avatarCanvas'),
       avatarDropHint: document.getElementById('avatarDropHint'),
       avatarFileInput: document.getElementById('avatarFileInput'),
       avatarChooseFileBtn: document.getElementById('avatarChooseFileBtn'),
       avatarDeleteBtn: document.getElementById('avatarDeleteBtn'),
-      avatarPasswordInput: document.getElementById('avatarPasswordInput'),
-      avatarCancelBtn: document.getElementById('avatarCancelBtn'),
       avatarSaveBtn: document.getElementById('avatarSaveBtn'),
+      steamKeyStatusPill: document.getElementById('steamKeyStatusPill'),
+      crStatusPill: document.getElementById('crStatusPill'),
+      settingsSteamId: document.getElementById('settingsSteamId'),
+      settingsCooldownSecs: document.getElementById('settingsCooldownSecs'),
+      settingsSteamApiKey: document.getElementById('settingsSteamApiKey'),
+      steamSyncMetaText: document.getElementById('steamSyncMetaText'),
+      settingsCrUrl: document.getElementById('settingsCrUrl'),
+      settingsCrKey: document.getElementById('settingsCrKey'),
+      settingsAdminPassword: document.getElementById('settingsAdminPassword'),
 
       // Game Modal
       gameModal: document.getElementById('gameModal'),
@@ -147,6 +142,8 @@ class TrophyVaultApp {
       modalGameTitle: document.getElementById('modalGameTitle'),
       modalGameAppid: document.getElementById('modalGameAppid'),
       modalGamePlaytime: document.getElementById('modalGamePlaytime'),
+      modalGameLastPlayedBullet: document.getElementById('modalGameLastPlayedBullet'),
+      modalGameLastPlayed: document.getElementById('modalGameLastPlayed'),
       modalGamePct: document.getElementById('modalGamePct'),
       modalGameTrophies: document.getElementById('modalGameTrophies'),
       modalGameStatus: document.getElementById('modalGameStatus'),
@@ -343,20 +340,7 @@ class TrophyVaultApp {
     this.dom.viewGridBtn?.addEventListener('click', () => this.setViewMode('grid'));
     this.dom.viewTableBtn?.addEventListener('click', () => this.setViewMode('table'));
 
-    // Avatar Trigger: Open avatar customization modal
-    this.dom.avatarTrigger?.addEventListener('click', () => this.openAvatarModal());
-    this.dom.avatarTrigger?.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        this.openAvatarModal();
-      }
-    });
-
-    // Avatar Modal Close handlers
-    this.dom.avatarModalCloseBtn?.addEventListener('click', () => this.closeModal(this.dom.avatarModal));
-    this.dom.avatarCancelBtn?.addEventListener('click', () => this.closeModal(this.dom.avatarModal));
-
-    // Avatar File chooser and drag & drop
+    // Avatar File chooser and drag & drop (embedded in Settings Modal)
     this.dom.avatarChooseFileBtn?.addEventListener('click', () => {
       this.dom.avatarFileInput?.click();
     });
@@ -402,7 +386,7 @@ class TrophyVaultApp {
     this.dom.shareModalCloseBtn?.addEventListener('click', () => this.closeModal(this.dom.shareModal));
 
     // Close modal on backdrop click
-    [this.dom.gameModal, this.dom.shareModal, this.dom.avatarModal, this.dom.settingsModal].forEach(modal => {
+    [this.dom.gameModal, this.dom.shareModal, this.dom.settingsModal].forEach(modal => {
       modal?.addEventListener('click', (e) => {
         if (e.target === modal) this.closeModal(modal);
       });
@@ -413,7 +397,6 @@ class TrophyVaultApp {
       if (e.key === 'Escape') {
         if (this.dom.gameModal && this.dom.gameModal.style.display !== 'none') this.closeModal(this.dom.gameModal);
         if (this.dom.shareModal && this.dom.shareModal.style.display !== 'none') this.closeModal(this.dom.shareModal);
-        if (this.dom.avatarModal && this.dom.avatarModal.style.display !== 'none') this.closeModal(this.dom.avatarModal);
         if (this.dom.settingsModal && this.dom.settingsModal.style.display !== 'none') this.closeModal(this.dom.settingsModal);
       }
     });
@@ -563,6 +546,11 @@ class TrophyVaultApp {
         this.api.getGames()
       ]);
 
+      if (this.dom.appVersionBadge) {
+        const rawVer = health?.version ? String(health.version).trim() : '0.2.0';
+        this.dom.appVersionBadge.textContent = rawVer.startsWith('v') ? rawVer : `v${rawVer}`;
+      }
+
       this.games = Array.isArray(games) ? games.map(g => ({
         ...g,
         name: cleanGameTitle(g.name)
@@ -585,28 +573,37 @@ class TrophyVaultApp {
   }
 
   /**
-   * Render Header Persona & Hero Stats Banner
+   * Update header persona name, initial, and slogan
    */
-  renderHeaderAndHero() {
-    const games = this.games;
-    const stats = this.stats || {};
-
-    // Persona name
-    const persona = stats.username || stats.persona_name || stats.personaName || 'MOHANDL3G';
+  updatePersonaHeader(username, slogan) {
+    const persona = (username || '').trim() || 'MOHANDL3G';
     if (this.dom.personaName) this.dom.personaName.textContent = persona;
     if (this.dom.personaInitial) this.dom.personaInitial.textContent = persona.charAt(0).toUpperCase();
 
     // Slogan display: default to empty/hidden if not provided or empty string
     if (this.dom.personaLabel) {
-      const slogan = (stats.slogan || '').trim();
-      if (slogan.length > 0) {
-        this.dom.personaLabel.textContent = slogan.toUpperCase();
+      const cleanSlogan = (slogan || '').trim();
+      if (cleanSlogan.length > 0) {
+        this.dom.personaLabel.textContent = cleanSlogan.toUpperCase();
         this.dom.personaLabel.style.display = 'block';
       } else {
         this.dom.personaLabel.textContent = '';
         this.dom.personaLabel.style.display = 'none';
       }
     }
+  }
+
+  /**
+   * Render Header Persona & Hero Stats Banner
+   */
+  renderHeaderAndHero() {
+    const games = this.games;
+    const stats = this.stats || {};
+
+    this.updatePersonaHeader(
+      stats.username || stats.persona_name || stats.personaName,
+      stats.slogan
+    );
 
     // Avatar image loading with initial fallback
     if (this.dom.personaAvatarImg) {
@@ -686,6 +683,13 @@ class TrophyVaultApp {
       switch (this.currentSort) {
         case 'playtime_desc':
           return (b.playtime_minutes || 0) - (a.playtime_minutes || 0);
+        case 'last_played_desc': {
+          const lpDiff = (b.last_played || 0) - (a.last_played || 0);
+          if (lpDiff !== 0) return lpDiff;
+          const ptDiff = (b.playtime_minutes || 0) - (a.playtime_minutes || 0);
+          if (ptDiff !== 0) return ptDiff;
+          return (a.name || '').localeCompare(b.name || '');
+        }
         case 'pct_desc':
           return (b.pct || 0) - (a.pct || 0);
         case 'pct_asc':
@@ -758,6 +762,8 @@ class TrophyVaultApp {
         ? `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${game.appid}/header.jpg`
         : generateFallbackBanner(game.name, game.platform);
 
+      const lastPlayedStr = game.last_played > 0 ? formatTrophyUnlockTime(game.last_played) : null;
+
       card.innerHTML = `
         <div class="hud-card-banner">
           <img class="hud-card-banner-img" src="${bannerUrl}" alt="${this.escapeHtml(game.name)}" loading="lazy">
@@ -784,6 +790,12 @@ class TrophyVaultApp {
             <span>Trophies</span>
             <span><strong>${game.unlocked || 0}</strong> / ${game.total || 0}</span>
           </div>
+          ${lastPlayedStr ? `
+            <div class="hud-card-last-played">
+              <span>Last Played</span>
+              <span class="hud-card-last-played-date">${lastPlayedStr}</span>
+            </div>
+          ` : ''}
         </div>
       `;
 
@@ -829,6 +841,8 @@ class TrophyVaultApp {
         statusBadge = '<span class="table-status-pill status-not-started">Not Started</span>';
       }
 
+      const lastPlayedStr = game.last_played > 0 ? formatTrophyUnlockTime(game.last_played) : null;
+
       row.innerHTML = `
         <td class="col-game">
           <div class="table-game-wrap">
@@ -847,6 +861,7 @@ class TrophyVaultApp {
         </td>
         <td class="col-trophies" style="font-family: var(--font-mono);">${game.unlocked || 0} / ${game.total || 0}</td>
         <td class="col-playtime" style="font-family: var(--font-mono);">${formatPlaytime(game.playtime_minutes)}</td>
+        <td class="col-last-played">${lastPlayedStr || '—'}</td>
         <td class="col-status">${statusBadge}</td>
         <td class="col-action">
           <button class="hud-btn hud-btn-outline" style="padding: 3px 8px; font-size: 0.72rem;">Inspect</button>
@@ -938,6 +953,18 @@ class TrophyVaultApp {
     }
     if (this.dom.modalGamePlaytime) {
       this.dom.modalGamePlaytime.textContent = `Playtime: ${formatPlaytime(game.playtime_minutes)}`;
+    }
+    const lastPlayedStr = game.last_played > 0 ? formatTrophyUnlockTime(game.last_played) : null;
+    if (this.dom.modalGameLastPlayed && this.dom.modalGameLastPlayedBullet) {
+      if (lastPlayedStr) {
+        this.dom.modalGameLastPlayed.textContent = `Last Played: ${lastPlayedStr}`;
+        this.dom.modalGameLastPlayed.style.display = 'inline';
+        this.dom.modalGameLastPlayedBullet.style.display = 'inline';
+      } else {
+        this.dom.modalGameLastPlayed.textContent = '';
+        this.dom.modalGameLastPlayed.style.display = 'none';
+        this.dom.modalGameLastPlayedBullet.style.display = 'none';
+      }
     }
 
     // Stats bar
@@ -1251,9 +1278,9 @@ class TrophyVaultApp {
   }
 
   /**
-   * Open Avatar Customization Modal
+   * Reset/populate the embedded avatar crop canvas inside Settings Modal
    */
-  openAvatarModal() {
+  resetAvatarPreviewInSettings() {
     this.avatarBlobReady = false;
     const canvas = this.dom.avatarCanvas;
     const ctx = canvas?.getContext('2d');
@@ -1265,23 +1292,39 @@ class TrophyVaultApp {
     if (this.dom.avatarFileInput) this.dom.avatarFileInput.value = '';
 
     // If an avatar is currently loaded on the page, draw it as the initial canvas preview
-    if (this.dom.personaAvatarImg && this.dom.personaAvatarImg.style.display !== 'none' && this.dom.personaAvatarImg.complete) {
+    if (
+      this.dom.personaAvatarImg &&
+      this.dom.personaAvatarImg.style.display !== 'none' &&
+      this.dom.personaAvatarImg.complete &&
+      this.dom.personaAvatarImg.naturalWidth > 0
+    ) {
       try {
         if (canvas && ctx) {
           ctx.drawImage(this.dom.personaAvatarImg, 0, 0, 256, 256);
           canvas.style.display = 'block';
           if (this.dom.avatarDropHint) this.dom.avatarDropHint.style.display = 'none';
         }
-      } catch (e) {}
+      } catch (_) {}
     }
+  }
 
-    // Restore cached password if available in sessionStorage
-    const cachedPass = sessionStorage.getItem('trophyvault_admin_pass');
-    if (this.dom.avatarPasswordInput && cachedPass) {
-      this.dom.avatarPasswordInput.value = cachedPass;
-    }
-
-    this.openModal(this.dom.avatarModal);
+  /**
+   * Convert canvas contents to PNG Blob
+   */
+  canvasToPngBlob(canvas) {
+    return new Promise((resolve, reject) => {
+      if (!canvas) {
+        reject(new Error('Avatar canvas not available'));
+        return;
+      }
+      canvas.toBlob((blob) => {
+        if (!blob) {
+          reject(new Error('Failed to generate image blob'));
+        } else {
+          resolve(blob);
+        }
+      }, 'image/png');
+    });
   }
 
   /**
@@ -1322,18 +1365,18 @@ class TrophyVaultApp {
   }
 
   /**
-   * Upload and save custom profile avatar
+   * Upload and save custom profile avatar from Settings Modal
    */
   async saveAvatar() {
-    const password = this.dom.avatarPasswordInput?.value.trim();
+    const password = this.dom.settingsAdminPassword?.value.trim();
     if (!password) {
-      this.showToast('Please enter your Admin Password', 'error');
-      this.dom.avatarPasswordInput?.focus();
+      this.showToast('Admin Password required', 'Enter Admin Password to upload avatar.');
+      this.dom.settingsAdminPassword?.focus();
       return;
     }
 
     if (!this.avatarBlobReady || !this.dom.avatarCanvas) {
-      this.showToast('Please choose an image file first', 'error');
+      this.showToast('Please choose an image file first', 'Select or drop an image before uploading.');
       return;
     }
 
@@ -1344,55 +1387,39 @@ class TrophyVaultApp {
     }
 
     try {
-      this.dom.avatarCanvas.toBlob(async (blob) => {
-        if (!blob) {
-          this.showToast('Failed to generate image blob', 'error');
-          if (saveBtn) {
-            saveBtn.disabled = false;
-            saveBtn.textContent = 'Upload & Save Avatar';
-          }
-          return;
-        }
+      const blob = await this.canvasToPngBlob(this.dom.avatarCanvas);
+      await this.api.uploadAvatar(blob, password);
+      sessionStorage.setItem('trophyvault_admin_pass', password);
+      this.avatarBlobReady = false;
 
-        try {
-          await this.api.uploadAvatar(blob, password);
-          sessionStorage.setItem('trophyvault_admin_pass', password);
-          
-          if (this.dom.personaAvatarImg) {
-            this.dom.personaAvatarImg.src = `/api/avatar?t=${Date.now()}`;
-            this.dom.personaAvatarImg.style.display = 'block';
-            if (this.dom.personaInitial) this.dom.personaInitial.style.display = 'none';
-          }
+      if (this.dom.personaAvatarImg) {
+        this.dom.personaAvatarImg.src = `/api/avatar?t=${Date.now()}`;
+        this.dom.personaAvatarImg.style.display = 'block';
+        if (this.dom.personaInitial) this.dom.personaInitial.style.display = 'none';
+      }
 
-          this.showToast('Avatar updated successfully!');
-          this.closeModal(this.dom.avatarModal);
-        } catch (err) {
-          console.error('[TrophyVault] Upload avatar failed:', err);
-          this.showToast(err.message || 'Failed to upload avatar', 'error');
-        } finally {
-          if (saveBtn) {
-            saveBtn.disabled = false;
-            saveBtn.textContent = 'Upload & Save Avatar';
-          }
-        }
-      }, 'image/png');
-    } catch (e) {
+      this.showToast('Avatar updated successfully!');
+      this.refreshSettingsStatus();
+      this.updateShareEmbedConfig();
+    } catch (err) {
+      console.error('[TrophyVault] Upload avatar failed:', err);
+      this.showToast('Failed to upload avatar', err.message || 'Check Admin Password');
+    } finally {
       if (saveBtn) {
         saveBtn.disabled = false;
-        saveBtn.textContent = 'Upload & Save Avatar';
+        saveBtn.textContent = 'Upload Avatar';
       }
-      this.showToast(e.message || 'Error processing image', 'error');
     }
   }
 
   /**
-   * Delete custom profile avatar
+   * Delete custom profile avatar from Settings Modal
    */
   async deleteAvatar() {
-    const password = this.dom.avatarPasswordInput?.value.trim();
+    const password = this.dom.settingsAdminPassword?.value.trim();
     if (!password) {
-      this.showToast('Please enter your Admin Password', 'error');
-      this.dom.avatarPasswordInput?.focus();
+      this.showToast('Admin Password required', 'Enter Admin Password to remove avatar.');
+      this.dom.settingsAdminPassword?.focus();
       return;
     }
 
@@ -1405,6 +1432,7 @@ class TrophyVaultApp {
     try {
       await this.api.deleteAvatar(password);
       sessionStorage.setItem('trophyvault_admin_pass', password);
+      this.avatarBlobReady = false;
 
       if (this.dom.personaAvatarImg) {
         this.dom.personaAvatarImg.style.display = 'none';
@@ -1412,16 +1440,25 @@ class TrophyVaultApp {
       if (this.dom.personaInitial) {
         this.dom.personaInitial.style.display = 'block';
       }
+      const canvas = this.dom.avatarCanvas;
+      const ctx = canvas?.getContext('2d');
+      if (canvas && ctx) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        canvas.style.display = 'none';
+      }
+      if (this.dom.avatarDropHint) this.dom.avatarDropHint.style.display = 'flex';
+      if (this.dom.avatarFileInput) this.dom.avatarFileInput.value = '';
 
       this.showToast('Custom avatar removed successfully');
-      this.closeModal(this.dom.avatarModal);
+      this.refreshSettingsStatus();
+      this.updateShareEmbedConfig();
     } catch (err) {
       console.error('[TrophyVault] Delete avatar failed:', err);
-      this.showToast(err.message || 'Failed to remove avatar', 'error');
+      this.showToast('Failed to remove avatar', err.message || 'Check Admin Password');
     } finally {
       if (delBtn) {
         delBtn.disabled = false;
-        delBtn.textContent = 'Remove';
+        delBtn.textContent = 'Remove Avatar';
       }
     }
   }
@@ -1510,7 +1547,7 @@ class TrophyVaultApp {
         const waitText = mins > 0 ? `${mins}m ${rem}s` : `${rem}s`;
         this.showToast('Steam sync on cooldown', `Next auto-sync in ${waitText} (use Settings for Force Sync).`);
       } else if (res.status === 'not_configured' && !auto) {
-        this.showToast('Steam API key missing', 'Configure STEAM_API_KEY in Settings.');
+        this.showToast('Steam API key missing', 'Configure your Steam API key in Settings.');
         this.openSettingsModal();
       }
     } catch (err) {
@@ -1521,37 +1558,26 @@ class TrophyVaultApp {
   }
 
   /**
-   * Render source provenance badge ("env" | "browser" | "default" | "unset")
-   */
-  renderSettingSourceBadge(el, source) {
-    if (!el) return;
-    const norm = (source || 'unset').toLowerCase();
-    const map = {
-      env: { text: 'FROM .ENV', cls: 'source-env', title: 'Loaded from .env / Docker Compose environment. Browser edits persist in SQLite until .env changes.' },
-      browser: { text: 'BROWSER (SQLITE)', cls: 'source-browser', title: 'Saved via Browser UI in SQLite; persists across container restarts unless .env changes.' },
-      default: { text: 'DEFAULT', cls: 'source-default', title: 'Using built-in default; browser edits persist in SQLite.' },
-      unset: { text: 'NOT SET', cls: 'source-unset', title: 'Not currently configured in .env or SQLite.' }
-    };
-    const meta = map[norm] || map.unset;
-    el.textContent = meta.text;
-    el.className = `hud-source-badge ${meta.cls}`;
-    el.title = meta.title;
-  }
-
-  /**
    * Open Admin-Protected Settings Modal
    */
   async openSettingsModal() {
+    this.resetAvatarPreviewInSettings();
+
     const settings = (await this.refreshSettingsStatus()) || this.settingsCache;
     if (settings) {
+      const profile = settings.profile || {};
       const steam = settings.steam || {};
       const cr = settings.cloudredirect || {};
 
-      if (this.dom.settingsSteamId) this.dom.settingsSteamId.value = steam.steam_id || '76561198423209668';
-      this.renderSettingSourceBadge(this.dom.settingsSteamIdSource, steam.steam_id_source || 'default');
+      if (this.dom.settingsUsername) {
+        this.dom.settingsUsername.value = profile.username ?? this.stats?.username ?? 'MohandL3G';
+      }
+      if (this.dom.settingsSlogan) {
+        this.dom.settingsSlogan.value = profile.slogan ?? this.stats?.slogan ?? '';
+      }
 
+      if (this.dom.settingsSteamId) this.dom.settingsSteamId.value = steam.steam_id || '76561198423209668';
       if (this.dom.settingsCooldownSecs) this.dom.settingsCooldownSecs.value = steam.cooldown_secs ?? 300;
-      this.renderSettingSourceBadge(this.dom.settingsCooldownSource, steam.cooldown_source || 'default');
 
       if (this.dom.settingsSteamApiKey) {
         this.dom.settingsSteamApiKey.value = '';
@@ -1559,7 +1585,6 @@ class TrophyVaultApp {
           ? 'Configured (leave blank to keep existing key)'
           : 'Enter Steam Web API key';
       }
-      this.renderSettingSourceBadge(this.dom.settingsSteamKeySource, steam.api_key_source || (steam.api_key_configured ? 'browser' : 'unset'));
 
       if (this.dom.steamKeyStatusPill) {
         this.dom.steamKeyStatusPill.textContent = steam.api_key_configured ? 'CONFIGURED' : 'NOT CONFIGURED';
@@ -1573,7 +1598,6 @@ class TrophyVaultApp {
       }
 
       if (this.dom.settingsCrUrl) this.dom.settingsCrUrl.value = cr.api_url || '';
-      this.renderSettingSourceBadge(this.dom.settingsCrUrlSource, cr.api_url_source || (cr.api_url ? 'browser' : 'unset'));
 
       if (this.dom.settingsCrKey) {
         this.dom.settingsCrKey.value = '';
@@ -1581,11 +1605,17 @@ class TrophyVaultApp {
           ? 'Configured (leave blank to keep existing key)'
           : 'Optional CloudRedirect API key';
       }
-      this.renderSettingSourceBadge(this.dom.settingsCrKeySource, cr.api_key_source || (cr.api_key_configured ? 'browser' : 'unset'));
 
       if (this.dom.crStatusPill) {
         this.dom.crStatusPill.textContent = cr.configured ? 'CONFIGURED (STANDBY)' : 'STANDBY PLACEHOLDER';
         this.dom.crStatusPill.className = `hud-status-pill ${cr.configured ? 'pill-ok' : 'pill-muted'}`;
+      }
+    } else {
+      if (this.dom.settingsUsername) {
+        this.dom.settingsUsername.value = this.stats?.username ?? 'MohandL3G';
+      }
+      if (this.dom.settingsSlogan) {
+        this.dom.settingsSlogan.value = this.stats?.slogan ?? '';
       }
     }
 
@@ -1598,7 +1628,7 @@ class TrophyVaultApp {
   }
 
   /**
-   * Save Two Settings (Steam API + CloudRedirect placeholder)
+   * Save Website Settings (Profile, Avatar if newly cropped, Steam API, CloudRedirect placeholder)
    */
   async saveSettings() {
     const password = this.dom.settingsAdminPassword?.value.trim();
@@ -1608,7 +1638,12 @@ class TrophyVaultApp {
       return;
     }
 
+    const username = this.dom.settingsUsername?.value.trim() ?? '';
+    const slogan = this.dom.settingsSlogan?.value.trim() ?? '';
+
     const payload = {
+      username,
+      slogan,
       steam_id: this.dom.settingsSteamId?.value.trim() || '76561198423209668',
       steam_sync_cooldown_secs: Number(this.dom.settingsCooldownSecs?.value ?? 300),
       cloudredirect_api_url: this.dom.settingsCrUrl?.value.trim() || '',
@@ -1627,11 +1662,34 @@ class TrophyVaultApp {
     }
 
     try {
+      // If user cropped a new avatar image, upload it alongside settings
+      if (this.avatarBlobReady && this.dom.avatarCanvas) {
+        const blob = await this.canvasToPngBlob(this.dom.avatarCanvas);
+        await this.api.uploadAvatar(blob, password);
+        this.avatarBlobReady = false;
+
+        if (this.dom.personaAvatarImg) {
+          this.dom.personaAvatarImg.src = `/api/avatar?t=${Date.now()}`;
+          this.dom.personaAvatarImg.style.display = 'block';
+          if (this.dom.personaInitial) this.dom.personaInitial.style.display = 'none';
+        }
+      }
+
       const updated = await this.api.updateSettings(payload, password);
       sessionStorage.setItem('trophyvault_admin_pass', password);
       this.settingsCache = updated;
+
+      const savedUsername = updated?.profile?.username || username || 'MohandL3G';
+      const savedSlogan = updated?.profile?.slogan ?? slogan;
+      if (this.stats) {
+        this.stats.username = savedUsername;
+        this.stats.slogan = savedSlogan;
+      }
+      this.updatePersonaHeader(savedUsername, savedSlogan);
+
       this.showToast('Settings saved', 'Configuration persisted to SQLite.');
       this.closeModal(this.dom.settingsModal);
+      this.updateShareEmbedConfig();
     } catch (err) {
       this.showToast('Failed to save settings', err.message || 'Check Admin Password');
     } finally {

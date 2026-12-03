@@ -198,11 +198,12 @@ body.hud-body {
 .hud-badge-version {
   font-family: var(--font-mono);
   font-size: 0.7rem;
-  padding: 2px 6px;
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border-subtle);
+  font-weight: 700;
+  padding: 2px 7px;
+  background: rgba(0, 240, 255, 0.08);
+  border: 1px solid var(--border-cyan);
   border-radius: var(--radius-sm);
-  color: var(--text-muted);
+  color: var(--cyan);
 }
 
 .hud-subtitle {
@@ -226,6 +227,11 @@ body.hud-body {
 
 .hud-btn-icon {
   padding: 8px 10px;
+}
+
+.hud-btn-sm {
+  padding: 6px 12px;
+  font-size: 0.75rem;
 }
 
 .hud-empty-actions {
@@ -259,15 +265,8 @@ body.hud-body {
   color: #000;
   font-size: 0.85rem;
   position: relative;
-  cursor: pointer;
   overflow: visible;
-  transition: all 0.2s ease;
   user-select: none;
-}
-
-.hud-persona-avatar:hover {
-  transform: scale(1.08);
-  box-shadow: 0 0 10px var(--cyan-glow);
 }
 
 .hud-persona-avatar-img {
@@ -1035,6 +1034,26 @@ body.hud-body {
   border-top: 1px solid var(--border-muted);
   padding-top: 10px;
   margin-top: auto;
+}
+
+.hud-card-last-played {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  opacity: 0.9;
+}
+
+.hud-card-last-played-date {
+  font-family: var(--font-mono);
+  color: var(--text-main);
+}
+
+.col-last-played {
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  white-space: nowrap;
 }
 
 /* Games Table View */
@@ -1893,6 +1912,7 @@ body.hud-body {
 .hud-footer-left {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -1900,16 +1920,6 @@ body.hud-body {
   font-weight: 800;
   color: #fff;
   letter-spacing: 1px;
-}
-
-.hud-footer-tag {
-  font-family: var(--font-mono);
-  font-size: 0.65rem;
-  color: var(--cyan);
-  background: rgba(0, 240, 255, 0.08);
-  border: 1px solid var(--border-cyan);
-  padding: 2px 6px;
-  border-radius: 4px;
 }
 
 /* Responsive Media Queries */
@@ -2035,23 +2045,30 @@ body.hud-body {
 }
 
 /* --------------------------------------------------------------------------
-   Avatar Upload & Customization Modal
+   Profile & Avatar Upload inside Settings Modal
    -------------------------------------------------------------------------- */
-.hud-modal-sm {
-  max-width: 440px;
+.hud-profile-settings-layout {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 20px;
+  align-items: center;
 }
 
 .hud-avatar-upload-area {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 16px;
-  padding: 16px 0;
+  gap: 12px;
+  padding: 4px 0;
+}
+
+.hud-avatar-upload-inline {
+  padding: 0;
 }
 
 .hud-avatar-preview-wrap {
-  width: 180px;
-  height: 180px;
+  width: 128px;
+  height: 128px;
   border-radius: 50%;
   border: 2px dashed var(--border-cyan);
   background: rgba(12, 22, 38, 0.8);
@@ -2084,26 +2101,34 @@ body.hud-body {
   justify-content: center;
   text-align: center;
   color: var(--text-muted);
-  padding: 12px;
-  gap: 6px;
+  padding: 10px;
+  gap: 4px;
   pointer-events: none;
 }
 
 .hud-avatar-drop-hint .hint-title {
-  font-size: 0.85rem;
+  font-size: 0.78rem;
   font-weight: 700;
   color: #f0f6fc;
 }
 
 .hud-avatar-drop-hint .hint-sub {
-  font-size: 0.65rem;
+  font-size: 0.62rem;
   color: var(--text-muted);
 }
 
 .hud-avatar-actions-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.hud-profile-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 .hud-form-help {
@@ -2245,76 +2270,11 @@ body.hud-body {
 }
 
 /* --------------------------------------------------------------------------
-   Server Settings Modal (Two Settings Architecture)
+   Website Settings Modal
    -------------------------------------------------------------------------- */
 .hud-settings-modal-card {
   max-width: 720px;
   padding: 24px;
-}
-
-.hud-settings-notice {
-  background: rgba(0, 240, 255, 0.08);
-  border: 1px solid rgba(0, 240, 255, 0.25);
-  border-radius: var(--radius-sm);
-  padding: 10px 12px;
-  font-size: 0.76rem;
-  color: var(--text-main);
-  line-height: 1.45;
-  margin-bottom: 14px;
-}
-
-.hud-settings-notice code {
-  color: var(--cyan);
-  background: rgba(0, 240, 255, 0.12);
-  padding: 1px 5px;
-  border-radius: 3px;
-}
-
-.hud-label-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-
-.hud-label-row .hud-form-label {
-  margin-bottom: 0;
-}
-
-.hud-source-badge {
-  font-family: var(--font-mono);
-  font-size: 0.6rem;
-  font-weight: 800;
-  letter-spacing: 0.6px;
-  padding: 2px 6px;
-  border-radius: 4px;
-  border: 1px solid var(--border-subtle);
-  white-space: nowrap;
-}
-
-.hud-source-badge.source-env {
-  background: rgba(255, 215, 0, 0.12);
-  color: var(--gold);
-  border-color: rgba(255, 215, 0, 0.35);
-}
-
-.hud-source-badge.source-browser {
-  background: rgba(0, 240, 255, 0.12);
-  color: var(--cyan);
-  border-color: rgba(0, 240, 255, 0.35);
-}
-
-.hud-source-badge.source-default {
-  background: rgba(148, 163, 184, 0.12);
-  color: #cbd5e1;
-  border-color: rgba(148, 163, 184, 0.3);
-}
-
-.hud-source-badge.source-unset {
-  background: rgba(139, 148, 158, 0.08);
-  color: var(--text-muted);
-  border-color: rgba(139, 148, 158, 0.22);
 }
 
 .hud-settings-sections {
@@ -2405,7 +2365,8 @@ body.hud-body {
 }
 
 @media (max-width: 680px) {
-  .hud-settings-grid {
+  .hud-settings-grid,
+  .hud-profile-settings-layout {
     grid-template-columns: 1fr;
   }
 }

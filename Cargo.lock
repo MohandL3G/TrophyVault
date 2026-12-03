@@ -1831,7 +1831,7 @@ dependencies = [
 
 [[package]]
 name = "trophyvault-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "dirs",
  "resvg",
@@ -1845,7 +1845,7 @@ dependencies = [
 
 [[package]]
 name = "trophyvault-server"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "axum",
  "http-body-util",

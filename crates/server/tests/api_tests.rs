@@ -124,6 +124,7 @@ async fn test_health_endpoint() {
     let body: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
     assert_eq!(body["status"], "ok");
     assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(body["version"], "0.2.0");
 }
 
 #[tokio::test]
@@ -152,35 +153,214 @@ async fn test_stats_endpoint() {
 }
 
 #[tokio::test]
-async fn test_stats_endpoint_with_env_overrides() {
+async fn test_profile_settings_persistence_and_rendering() {
+    let temp_dir = tempfile::tempdir().expect("failed to create temp dir");
+    let db_path = temp_dir.path().join("profile_db.db");
+    let static_dir = temp_dir.path().join("static");
+    std::fs::create_dir_all(&static_dir).unwrap();
+
+    let config = ServerConfig {
+        port: 5050,
+        api_key: String::new(),
+        admin_password: "admin-pass-123".to_string(),
+        db_path: db_path.clone(),
+        avatar_path: temp_dir.path().join("avatar.png"),
+        static_dir: static_dir.clone(),
+        ..ServerConfig::default()
+    };
+
+    let state = Arc::new(RwLock::new(AppState::new(&config)));
+    let app = create_app(state, static_dir.clone());
+
+    // 1. Update username and slogan via PUT /api/settings
+    let update_body = serde_json::json!({
+        "username": "CyberHunter",
+        "slogan": "SLAYER OF NIGHTMARES"
+    });
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/settings")
+                .method("PUT")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("X-Admin-Password", "admin-pass-123")
+                .body(Body::from(update_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let settings_json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(settings_json["profile"]["username"], "CyberHunter");
+    assert_eq!(settings_json["profile"]["slogan"], "SLAYER OF NIGHTMARES");
+    assert_eq!(settings_json["profile"]["has_avatar"], false);
+
+    // 2. Verify /api/stats returns persisted profile username and slogan
+    let stats_res = app
+        .clone()
+        .oneshot(Request::builder().uri("/api/stats").method("GET").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(stats_res.status(), StatusCode::OK);
+    let stats_bytes = stats_res.into_body().collect().await.unwrap().to_bytes();
+    let stats: serde_json::Value = serde_json::from_slice(&stats_bytes).unwrap();
+    assert_eq!(stats["username"], "CyberHunter");
+    assert_eq!(stats["slogan"], "SLAYER OF NIGHTMARES");
+
+    // 3. Verify /api/passport.svg and /api/badge.svg render persisted profile fields & default Blue theme
+    let passport_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/passport.svg")
+                .method("GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(passport_res.status(), StatusCode::OK);
+    let passport_svg = String::from_utf8(
+        passport_res.into_body().collect().await.unwrap().to_bytes().to_vec(),
+    )
+    .unwrap();
+    assert!(passport_svg.contains("CyberHunter"));
+    assert!(passport_svg.contains("SLAYER OF NIGHTMARES"));
+    assert!(passport_svg.contains("#00f0ff"));
+
+    let badge_res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/badge.svg")
+                .method("GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(badge_res.status(), StatusCode::OK);
+    let badge_svg = String::from_utf8(
+        badge_res.into_body().collect().await.unwrap().to_bytes().to_vec(),
+    )
+    .unwrap();
+    assert!(badge_svg.contains("CyberHunter"));
+    assert!(badge_svg.contains("#00f0ff"));
+
+    // 4. Reload AppState from disk and verify profile persists in SQLite metadata
+    let reloaded = AppState::new(&config);
+    assert_eq!(reloaded.effective_username(), "CyberHunter");
+    assert_eq!(reloaded.effective_slogan(), "SLAYER OF NIGHTMARES");
+}
+
+#[tokio::test]
+async fn test_empty_api_key_never_matches_empty_bearer_token() {
     let temp_dir = tempfile::tempdir().expect("failed to create temp dir");
     let static_dir = temp_dir.path().join("static");
     std::fs::create_dir_all(&static_dir).unwrap();
 
     let config = ServerConfig {
         port: 5050,
-        api_key: "key".to_string(),
+        api_key: String::new(),
         admin_password: "admin-pass-123".to_string(),
-        username: Some("CustomOverriddenUser".to_string()),
-        slogan: Some("CYBER_HUNTER".to_string()),
-        db_path: temp_dir.path().join("db.db"),
+        db_path: temp_dir.path().join("empty_key.db"),
         avatar_path: temp_dir.path().join("avatar.png"),
         static_dir: static_dir.clone(),
         ..ServerConfig::default()
     };
 
-    let test_db = create_test_db();
-    let state = Arc::new(RwLock::new(AppState::with_database(&config, test_db)));
+    let state = Arc::new(RwLock::new(AppState::new(&config)));
     let app = create_app(state, static_dir);
 
-    let req = Request::builder().uri("/api/stats").method("GET").body(Body::empty()).unwrap();
-    let res = app.oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
+    let sync_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/sync")
+                .method("POST")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer ")
+                .body(Body::from(serde_json::to_string(&create_test_db()).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sync_res.status(), StatusCode::UNAUTHORIZED);
 
-    let body_bytes = res.into_body().collect().await.unwrap().to_bytes();
-    let stats: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
-    assert_eq!(stats["username"], "CustomOverriddenUser");
-    assert_eq!(stats["slogan"], "CYBER_HUNTER");
+    let purge_res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/purge")
+                .method("POST")
+                .header(header::AUTHORIZATION, "Bearer ")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(purge_res.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn test_passport_and_badge_red_and_normal_color_themes() {
+    let (app, _temp, _key) = setup_test_app();
+
+    let cases = [
+        ("blue", "#00f0ff"),
+        ("gold", "#ffd700"),
+        ("red", "#ff3366"),
+        ("green", "#00ff88"),
+        ("purple", "#bb86fc"),
+    ];
+
+    for (theme, expected_hex) in cases {
+        let passport_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/passport.svg?theme={}", theme))
+                    .method("GET")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(passport_res.status(), StatusCode::OK);
+        let passport_svg = String::from_utf8(
+            passport_res.into_body().collect().await.unwrap().to_bytes().to_vec(),
+        )
+        .unwrap();
+        assert!(
+            passport_svg.contains(expected_hex),
+            "passport theme '{}' did not contain {}",
+            theme,
+            expected_hex
+        );
+
+        let badge_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/badge.svg?theme={}", theme))
+                    .method("GET")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(badge_res.status(), StatusCode::OK);
+        let badge_svg = String::from_utf8(
+            badge_res.into_body().collect().await.unwrap().to_bytes().to_vec(),
+        )
+        .unwrap();
+        assert!(
+            badge_svg.contains(expected_hex),
+            "badge theme '{}' did not contain {}",
+            theme,
+            expected_hex
+        );
+    }
 }
 
 #[tokio::test]
@@ -974,25 +1154,22 @@ async fn test_settings_get_never_exposes_secrets_and_defaults() {
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
 
+    assert_eq!(json["profile"]["username"], "HunterOfYharnam");
+    assert_eq!(json["profile"]["slogan"], "");
+    assert_eq!(json["profile"]["has_avatar"], false);
     assert_eq!(json["steam"]["api_key_configured"], false);
-    assert_eq!(json["steam"]["api_key_source"], "unset");
-    assert_eq!(json["steam"]["api_key_from_env"], false);
     assert_eq!(json["steam"]["steam_id"], "76561198423209668");
-    assert_eq!(json["steam"]["steam_id_source"], "default");
-    assert_eq!(json["steam"]["steam_id_from_env"], false);
     assert_eq!(json["steam"]["cooldown_secs"], 300);
-    assert_eq!(json["steam"]["cooldown_source"], "default");
-    assert_eq!(json["steam"]["cooldown_from_env"], false);
     assert_eq!(json["steam"]["sync_in_progress"], false);
     assert_eq!(json["cloudredirect"]["configured"], false);
-    assert_eq!(json["cloudredirect"]["api_url_source"], "unset");
-    assert_eq!(json["cloudredirect"]["api_url_from_env"], false);
     assert_eq!(json["cloudredirect"]["api_key_configured"], false);
-    assert_eq!(json["cloudredirect"]["api_key_source"], "unset");
-    assert_eq!(json["cloudredirect"]["api_key_from_env"], false);
     assert_eq!(json["cloudredirect"]["status"], "placeholder");
     assert!(json["steam"].get("api_key").is_none());
+    assert!(json["steam"].get("api_key_from_env").is_none());
+    assert!(json["steam"].get("api_key_source").is_none());
     assert!(json["cloudredirect"].get("api_key").is_none());
+    assert!(json["cloudredirect"].get("api_key_from_env").is_none());
+    assert!(json["cloudredirect"].get("api_url_source").is_none());
 }
 
 #[tokio::test]
@@ -1016,6 +1193,8 @@ async fn test_settings_update_requires_admin_and_persists_to_sqlite() {
     let app = create_app(state, static_dir.clone());
 
     let update_body = serde_json::json!({
+        "username": "VaultAdmin",
+        "slogan": "TROPHY COLLECTOR",
         "steam_api_key": "secret-steam-key-12345",
         "steam_id": "76561198000012345",
         "steam_sync_cooldown_secs": 120,
@@ -1075,21 +1254,19 @@ async fn test_settings_update_requires_admin_and_persists_to_sqlite() {
     assert!(!body_str.contains("cr-secret-999"));
 
     let json: serde_json::Value = serde_json::from_str(&body_str).unwrap();
+    assert_eq!(json["profile"]["username"], "VaultAdmin");
+    assert_eq!(json["profile"]["slogan"], "TROPHY COLLECTOR");
     assert_eq!(json["steam"]["api_key_configured"], true);
-    assert_eq!(json["steam"]["api_key_source"], "browser");
-    assert_eq!(json["steam"]["api_key_from_env"], false);
     assert_eq!(json["steam"]["steam_id"], "76561198000012345");
-    assert_eq!(json["steam"]["steam_id_source"], "browser");
     assert_eq!(json["steam"]["cooldown_secs"], 120);
-    assert_eq!(json["steam"]["cooldown_source"], "browser");
     assert_eq!(json["cloudredirect"]["configured"], true);
     assert_eq!(json["cloudredirect"]["api_url"], "https://cr.mohandl3g.ly");
-    assert_eq!(json["cloudredirect"]["api_url_source"], "browser");
     assert_eq!(json["cloudredirect"]["api_key_configured"], true);
-    assert_eq!(json["cloudredirect"]["api_key_source"], "browser");
 
-    // 4. Reload AppState from disk and verify SQLite metadata persistence & browser source survive restart
+    // 4. Reload AppState from disk and verify SQLite metadata persistence survives restart
     let reloaded_state = AppState::new(&config);
+    assert_eq!(reloaded_state.settings.username.as_deref(), Some("VaultAdmin"));
+    assert_eq!(reloaded_state.settings.slogan.as_deref(), Some("TROPHY COLLECTOR"));
     assert_eq!(
         reloaded_state.settings.steam_api_key.as_deref(),
         Some("secret-steam-key-12345")
@@ -1104,25 +1281,19 @@ async fn test_settings_update_requires_admin_and_persists_to_sqlite() {
         reloaded_state.settings.cloudredirect_api_key.as_deref(),
         Some("cr-secret-999")
     );
-    assert_eq!(reloaded_state.settings_sources.steam_api_key.as_str(), "browser");
-    assert_eq!(reloaded_state.settings_sources.steam_id.as_str(), "browser");
-    assert_eq!(
-        reloaded_state.settings_sources.steam_sync_cooldown_secs.as_str(),
-        "browser"
-    );
 
-    // 5. Simulate .env change on restart: STEAM_API_KEY changed -> .env wins and source becomes "env",
-    // while unchanged defaults (STEAM_ID / cooldown) do NOT override browser edits!
-    let mut env_changed_config = config.clone();
-    env_changed_config.steam_api_key = Some("new-env-key-777".to_string());
-    let env_state = AppState::new(&env_changed_config);
+    // 5. Verify DB-only strictness: AppState::new ignores config values and loads strictly from SQLite metadata
+    let mut ignored_config = config.clone();
+    ignored_config.steam_api_key = Some("ignored-env-key".to_string());
+    ignored_config.steam_id = "99999999999999999".to_string();
+    ignored_config.username = Some("IgnoredUser".to_string());
+    let db_only_state = AppState::new(&ignored_config);
     assert_eq!(
-        env_state.settings.steam_api_key.as_deref(),
-        Some("new-env-key-777")
+        db_only_state.settings.steam_api_key.as_deref(),
+        Some("secret-steam-key-12345")
     );
-    assert_eq!(env_state.settings_sources.steam_api_key.as_str(), "env");
-    assert_eq!(env_state.settings.steam_id, "76561198000012345");
-    assert_eq!(env_state.settings_sources.steam_id.as_str(), "browser");
+    assert_eq!(db_only_state.settings.steam_id, "76561198000012345");
+    assert_eq!(db_only_state.effective_username(), "VaultAdmin");
 }
 
 #[tokio::test]
@@ -1318,9 +1489,31 @@ async fn test_steam_sync_mock_server_ingestion_monotonic_and_cooldown() {
     let ds3 = games.iter().find(|g| g["id"] == "374320").unwrap();
     assert_eq!(ds3["playtime_minutes"], 5400);
 
-    // Palworld playtime protected at MAX(2400, 100) = 2400
+    // Palworld playtime protected at MAX(2400, 100) = 2400, last_played imported from Steam rtime_last_played
     let pw = games.iter().find(|g| g["appid"] == "1623730").unwrap();
     assert_eq!(pw["playtime_minutes"], 2400);
+    assert_eq!(pw["last_played"], 1732600000);
+
+    // BG3 last_played imported & persisted
+    let bg3 = games.iter().find(|g| g["appid"] == "1086940").unwrap();
+    assert_eq!(bg3["last_played"], 1732700000);
+
+    // Single game endpoint returns last_played
+    let bg3_detail_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/games/1086940")
+                .method("GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bg3_detail_res.status(), StatusCode::OK);
+    let bg3_detail_bytes = bg3_detail_res.into_body().collect().await.unwrap().to_bytes();
+    let bg3_detail: serde_json::Value = serde_json::from_slice(&bg3_detail_bytes).unwrap();
+    assert_eq!(bg3_detail["last_played"], 1732700000);
 
     // BG3 trophies ingested with empty grade (no Bronze/Silver/Gold/Platinum tiers)
     let bg3_trophies_res = app

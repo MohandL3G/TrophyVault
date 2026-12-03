@@ -22,7 +22,7 @@ use trophyvault_core::storage::{database_to_achievements_data, LibraryDatabase};
 
 use std::sync::atomic::Ordering;
 use crate::badge::generate_badge_svg;
-use crate::state::{current_timestamp, SettingSource, SharedState};
+use crate::state::{current_timestamp, SharedState};
 use crate::steam::{run_steam_sync, SteamSyncOutcome};
 
 /// Query parameters for /api/sync endpoint.
@@ -38,18 +38,20 @@ pub struct SteamSyncQuery {
     pub wait: Option<bool>,
 }
 
+/// Public profile settings payload.
+#[derive(Debug, Serialize)]
+pub struct ProfileSettingsStatus {
+    pub username: String,
+    pub slogan: String,
+    pub has_avatar: bool,
+}
+
 /// Publicly safe Steam settings & sync status payload.
 #[derive(Debug, Serialize)]
 pub struct SteamSettingsStatus {
     pub api_key_configured: bool,
-    pub api_key_source: &'static str,
-    pub api_key_from_env: bool,
     pub steam_id: String,
-    pub steam_id_source: &'static str,
-    pub steam_id_from_env: bool,
     pub cooldown_secs: u64,
-    pub cooldown_source: &'static str,
-    pub cooldown_from_env: bool,
     pub persona_name: Option<String>,
     pub avatar_url: Option<String>,
     pub last_sync_at: Option<u64>,
@@ -64,17 +66,14 @@ pub struct SteamSettingsStatus {
 pub struct CloudRedirectSettingsStatus {
     pub configured: bool,
     pub api_url: String,
-    pub api_url_source: &'static str,
-    pub api_url_from_env: bool,
     pub api_key_configured: bool,
-    pub api_key_source: &'static str,
-    pub api_key_from_env: bool,
     pub status: &'static str,
 }
 
-/// Combined Two Settings response for GET/PUT /api/settings.
+/// Combined Website Settings response for GET/PUT /api/settings.
 #[derive(Debug, Serialize)]
 pub struct SettingsStatusResponse {
+    pub profile: ProfileSettingsStatus,
     pub steam: SteamSettingsStatus,
     pub cloudredirect: CloudRedirectSettingsStatus,
 }
@@ -82,6 +81,8 @@ pub struct SettingsStatusResponse {
 /// Admin update payload for PUT/POST /api/settings.
 #[derive(Debug, Default, Deserialize)]
 pub struct UpdateSettingsRequest {
+    pub username: Option<String>,
+    pub slogan: Option<String>,
     pub steam_api_key: Option<String>,
     pub clear_steam_api_key: Option<bool>,
     pub steam_id: Option<String>,
@@ -211,7 +212,9 @@ pub async fn sync_handler(
         Some(val) if val.starts_with("Bearer ") => {
             let token = val.trim_start_matches("Bearer ").trim();
             let current_state = state.read().await;
-            token == current_state.api_key
+            !token.is_empty()
+                && !current_state.api_key.is_empty()
+                && token == current_state.api_key
         }
         _ => false,
     };
@@ -241,6 +244,14 @@ pub async fn sync_handler(
                 if let Some(stored) = current_state.database.games.get(game_id) {
                     entry.playtime_minutes = entry.playtime_minutes.max(stored.playtime_minutes);
                     entry.base_playtime_minutes = entry.base_playtime_minutes.max(stored.base_playtime_minutes);
+                    entry.last_played = match (
+                        entry.last_played.filter(|&t| t > 0),
+                        stored.last_played.filter(|&t| t > 0),
+                    ) {
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                        (Some(a), None) => Some(a),
+                        (None, b) => b,
+                    };
                     if entry.trophies.is_empty() && !stored.trophies.is_empty() {
                         entry.trophies = stored.trophies.clone();
                     }
@@ -256,6 +267,14 @@ pub async fn sync_handler(
                 if let Some(stored) = db.games.get(&game_id) {
                     entry.playtime_minutes = entry.playtime_minutes.max(stored.playtime_minutes);
                     entry.base_playtime_minutes = entry.base_playtime_minutes.max(stored.base_playtime_minutes);
+                    entry.last_played = match (
+                        entry.last_played.filter(|&t| t > 0),
+                        stored.last_played.filter(|&t| t > 0),
+                    ) {
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                        (Some(a), None) => Some(a),
+                        (None, b) => b,
+                    };
                     if entry.trophies.is_empty() && !stored.trophies.is_empty() {
                         entry.trophies = stored.trophies.clone();
                     }
@@ -408,21 +427,20 @@ pub async fn passport_handler(
     let db = &current_state.database;
     let achievements_data = database_to_achievements_data(db);
 
-    let theme_str = query.theme.as_deref().unwrap_or("cyberpunk");
+    let theme_str = query.theme.as_deref().unwrap_or("blue");
     let theme = PassportTheme::parse_theme(theme_str);
 
     let mode = query.mode.as_deref().unwrap_or("overall");
     let requested_appid = query.appid.as_deref();
 
-    let default_username = current_state
-        .username_override
-        .as_deref()
-        .unwrap_or(&db.preferences.username);
-    let username_override = query.username.as_deref().unwrap_or(default_username);
-    let default_title = current_state
-        .slogan_override
-        .as_deref()
-        .unwrap_or(&db.preferences.title_line);
+    let default_username = current_state.effective_username();
+    let username_override = query.username.as_deref().unwrap_or(&default_username);
+    let slogan = current_state.effective_slogan();
+    let default_title = if !slogan.is_empty() {
+        slogan.as_str()
+    } else {
+        db.preferences.title_line.as_str()
+    };
     let title_override = query.title.as_deref().unwrap_or(default_title);
 
     // Determine if single game passport is requested
@@ -475,13 +493,10 @@ pub async fn badge_handler(
     let current_state = state.read().await;
     let mut achievements_data = database_to_achievements_data(&current_state.database);
 
-    let default_uname = current_state
-        .username_override
-        .as_deref()
-        .unwrap_or(&current_state.database.preferences.username);
-    achievements_data.username = query.username.unwrap_or_else(|| default_uname.to_string());
+    let default_uname = current_state.effective_username();
+    achievements_data.username = query.username.unwrap_or(default_uname);
 
-    let theme_str = query.theme.as_deref().unwrap_or("cyberpunk");
+    let theme_str = query.theme.as_deref().unwrap_or("blue");
     let theme = PassportTheme::parse_theme(theme_str);
 
     let svg = generate_badge_svg(&achievements_data, theme);
@@ -497,15 +512,8 @@ pub async fn stats_handler(State(state): State<SharedState>) -> Json<LibraryStat
     let data = database_to_achievements_data(db);
     let s = &data.stats;
 
-    let username = current_state
-        .username_override
-        .clone()
-        .unwrap_or_else(|| db.preferences.username.clone());
-
-    let slogan = current_state
-        .slogan_override
-        .clone()
-        .unwrap_or_default();
+    let username = current_state.effective_username();
+    let slogan = current_state.effective_slogan();
 
     let has_avatar = current_state.avatar_path.exists();
 
@@ -559,7 +567,7 @@ pub async fn games_handler(State(state): State<SharedState>) -> Json<Vec<GameSum
                     platinum: row.get::<_, i64>(7)? != 0,
                     playtime_minutes,
                     playtime_formatted: format_playtime(playtime_minutes as u64),
-                    last_played: row.get::<_, Option<i64>>(9)?.map(|v| v as u64),
+                    last_played: row.get::<_, Option<i64>>(9)?.filter(|&v| v > 0).map(|v| v as u64),
                     source: row.get(10)?,
                     last_scanned: row.get::<_, i64>(11)? as u64,
                 })
@@ -594,7 +602,7 @@ pub async fn games_handler(State(state): State<SharedState>) -> Json<Vec<GameSum
             platinum: entry.platinum,
             playtime_minutes: entry.playtime_minutes,
             playtime_formatted: format_playtime(entry.playtime_minutes as u64),
-            last_played: entry.last_played,
+            last_played: entry.last_played.filter(|&v| v > 0),
             source: entry.source.clone(),
             last_scanned: entry.last_scanned,
         })
@@ -719,7 +727,7 @@ pub async fn single_game_handler(
                 platinum: game.platinum,
                 playtime_minutes: game.playtime_minutes,
                 playtime_formatted: format_playtime(game.playtime_minutes as u64),
-                last_played: game.last_played,
+                last_played: game.last_played.filter(|&v| v > 0),
                 source: game.source.clone(),
                 last_scanned: game.last_scanned,
                 trophies,
@@ -899,16 +907,15 @@ async fn build_settings_status(state: &SharedState) -> SettingsStatusResponse {
         .unwrap_or(false);
 
     SettingsStatusResponse {
+        profile: ProfileSettingsStatus {
+            username: guard.effective_username(),
+            slogan: guard.effective_slogan(),
+            has_avatar: guard.avatar_path.exists(),
+        },
         steam: SteamSettingsStatus {
             api_key_configured,
-            api_key_source: guard.settings_sources.steam_api_key.as_str(),
-            api_key_from_env: guard.settings_sources.steam_api_key.is_env(),
             steam_id: guard.settings.steam_id.clone(),
-            steam_id_source: guard.settings_sources.steam_id.as_str(),
-            steam_id_from_env: guard.settings_sources.steam_id.is_env(),
             cooldown_secs: guard.settings.steam_sync_cooldown_secs,
-            cooldown_source: guard.settings_sources.steam_sync_cooldown_secs.as_str(),
-            cooldown_from_env: guard.settings_sources.steam_sync_cooldown_secs.is_env(),
             persona_name: guard.steam_persona_name.clone(),
             avatar_url: guard.steam_avatar_url.clone(),
             last_sync_at: guard.last_steam_sync_at,
@@ -920,11 +927,7 @@ async fn build_settings_status(state: &SharedState) -> SettingsStatusResponse {
         cloudredirect: CloudRedirectSettingsStatus {
             configured: !cr_url.trim().is_empty() && cr_key_configured,
             api_url: cr_url,
-            api_url_source: guard.settings_sources.cloudredirect_api_url.as_str(),
-            api_url_from_env: guard.settings_sources.cloudredirect_api_url.is_env(),
             api_key_configured: cr_key_configured,
-            api_key_source: guard.settings_sources.cloudredirect_api_key.as_str(),
-            api_key_from_env: guard.settings_sources.cloudredirect_api_key.is_env(),
             status: "placeholder",
         },
     }
@@ -932,7 +935,7 @@ async fn build_settings_status(state: &SharedState) -> SettingsStatusResponse {
 
 /// GET /api/settings
 ///
-/// Returns sanitized Two Settings status (Steam Web API & CloudRedirect API placeholder).
+/// Returns sanitized Website Settings status (Profile, Steam Web API & CloudRedirect API placeholder).
 /// Never exposes secret API keys.
 pub async fn get_settings_handler(State(state): State<SharedState>) -> Json<SettingsStatusResponse> {
     Json(build_settings_status(&state).await)
@@ -940,7 +943,7 @@ pub async fn get_settings_handler(State(state): State<SharedState>) -> Json<Sett
 
 /// PUT/POST /api/settings
 ///
-/// Updates Setting 1 (Steam API) and Setting 2 (CloudRedirect API placeholder)
+/// Updates Profile, Steam API, and CloudRedirect API settings
 /// and persists them to SQLite `metadata` table. Requires Admin Password.
 pub async fn update_settings_handler(
     State(state): State<SharedState>,
@@ -976,14 +979,30 @@ pub async fn update_settings_handler(
     {
         let mut guard = state.write().await;
 
+        if let Some(ref uname) = payload.username {
+            let trimmed = uname.trim();
+            if trimmed.is_empty() {
+                guard.settings.username = None;
+            } else {
+                guard.settings.username = Some(trimmed.to_string());
+            }
+        }
+
+        if let Some(ref slogan) = payload.slogan {
+            let trimmed = slogan.trim();
+            if trimmed.is_empty() {
+                guard.settings.slogan = None;
+            } else {
+                guard.settings.slogan = Some(trimmed.to_string());
+            }
+        }
+
         if payload.clear_steam_api_key == Some(true) {
             guard.settings.steam_api_key = None;
-            guard.settings_sources.steam_api_key = SettingSource::Unset;
         } else if let Some(ref key) = payload.steam_api_key {
             let trimmed = key.trim();
             if !trimmed.is_empty() {
                 guard.settings.steam_api_key = Some(trimmed.to_string());
-                guard.settings_sources.steam_api_key = SettingSource::Browser;
             }
         }
 
@@ -991,14 +1010,12 @@ pub async fn update_settings_handler(
             let trimmed = sid.trim().to_string();
             if trimmed != guard.settings.steam_id {
                 guard.settings.steam_id = trimmed;
-                guard.settings_sources.steam_id = SettingSource::Browser;
             }
         }
 
         if let Some(cooldown) = payload.steam_sync_cooldown_secs {
             if cooldown != guard.settings.steam_sync_cooldown_secs {
                 guard.settings.steam_sync_cooldown_secs = cooldown;
-                guard.settings_sources.steam_sync_cooldown_secs = SettingSource::Browser;
             }
         }
 
@@ -1006,24 +1023,17 @@ pub async fn update_settings_handler(
             let trimmed = url.trim();
             if trimmed.is_empty() {
                 guard.settings.cloudredirect_api_url = None;
-                guard.settings_sources.cloudredirect_api_url = SettingSource::Unset;
             } else {
-                let next_url = Some(trimmed.to_string());
-                if next_url != guard.settings.cloudredirect_api_url {
-                    guard.settings.cloudredirect_api_url = next_url;
-                    guard.settings_sources.cloudredirect_api_url = SettingSource::Browser;
-                }
+                guard.settings.cloudredirect_api_url = Some(trimmed.to_string());
             }
         }
 
         if payload.clear_cloudredirect_api_key == Some(true) {
             guard.settings.cloudredirect_api_key = None;
-            guard.settings_sources.cloudredirect_api_key = SettingSource::Unset;
         } else if let Some(ref key) = payload.cloudredirect_api_key {
             let trimmed = key.trim();
             if !trimmed.is_empty() {
                 guard.settings.cloudredirect_api_key = Some(trimmed.to_string());
-                guard.settings_sources.cloudredirect_api_key = SettingSource::Browser;
             }
         }
 
@@ -1037,6 +1047,8 @@ pub async fn update_settings_handler(
                 })),
             ));
         }
+
+        guard.broadcast_update();
     }
 
     let status = build_settings_status(&state).await;

@@ -22,6 +22,7 @@ use trophyvault_core::storage::{database_to_achievements_data, LibraryDatabase};
 
 use std::sync::atomic::Ordering;
 use crate::badge::generate_badge_svg;
+use crate::recompvault::{run_recompvault_sync, RecompVaultSyncOutcome};
 use crate::state::{current_timestamp, SharedState};
 use crate::steam::{run_steam_sync, SteamSyncOutcome};
 
@@ -61,13 +62,16 @@ pub struct SteamSettingsStatus {
     pub cooldown_remaining_secs: u64,
 }
 
-/// Publicly safe CloudRedirect placeholder settings payload.
+/// Publicly safe RecompVault settings & sync status payload.
 #[derive(Debug, Serialize)]
-pub struct CloudRedirectSettingsStatus {
+pub struct RecompVaultSettingsStatus {
     pub configured: bool,
     pub api_url: String,
     pub api_key_configured: bool,
-    pub status: &'static str,
+    pub last_sync_at: Option<u64>,
+    pub last_sync_status: Option<String>,
+    pub last_sync_message: Option<String>,
+    pub sync_in_progress: bool,
 }
 
 /// Combined Website Settings response for GET/PUT /api/settings.
@@ -75,7 +79,7 @@ pub struct CloudRedirectSettingsStatus {
 pub struct SettingsStatusResponse {
     pub profile: ProfileSettingsStatus,
     pub steam: SteamSettingsStatus,
-    pub cloudredirect: CloudRedirectSettingsStatus,
+    pub recompvault: RecompVaultSettingsStatus,
 }
 
 /// Admin update payload for PUT/POST /api/settings.
@@ -87,6 +91,10 @@ pub struct UpdateSettingsRequest {
     pub clear_steam_api_key: Option<bool>,
     pub steam_id: Option<String>,
     pub steam_sync_cooldown_secs: Option<u64>,
+    pub recompvault_api_url: Option<String>,
+    pub recompvault_api_key: Option<String>,
+    pub clear_recompvault_api_key: Option<bool>,
+    // Legacy aliases accepted for backward compatibility
     pub cloudredirect_api_url: Option<String>,
     pub cloudredirect_api_key: Option<String>,
     pub clear_cloudredirect_api_key: Option<bool>,
@@ -147,6 +155,7 @@ pub struct GameSummaryItem {
     pub last_played: Option<u64>,
     pub source: String,
     pub last_scanned: u64,
+    pub cover_url: Option<String>,
 }
 
 /// Format playtime in minutes to readable hours and minutes string.
@@ -255,6 +264,9 @@ pub async fn sync_handler(
                     if entry.trophies.is_empty() && !stored.trophies.is_empty() {
                         entry.trophies = stored.trophies.clone();
                     }
+                    if entry.cover_url.is_none() && stored.cover_url.is_some() {
+                        entry.cover_url = stored.cover_url.clone();
+                    }
                 }
             }
             db.last_updated = current_timestamp();
@@ -277,6 +289,9 @@ pub async fn sync_handler(
                     };
                     if entry.trophies.is_empty() && !stored.trophies.is_empty() {
                         entry.trophies = stored.trophies.clone();
+                    }
+                    if entry.cover_url.is_none() && stored.cover_url.is_some() {
+                        entry.cover_url = stored.cover_url.clone();
                     }
                 }
                 db.games.insert(game_id, entry);
@@ -549,7 +564,7 @@ pub async fn games_handler(State(state): State<SharedState>) -> Json<Vec<GameSum
     // 1. Query directly from SQLite
     if let Ok(conn) = current_state.conn.lock() {
         let stmt = conn.prepare(
-            "SELECT id, name, platform, appid, unlocked, total, pct, platinum, playtime_minutes, last_played, source, last_scanned \
+            "SELECT id, name, platform, appid, unlocked, total, pct, platinum, playtime_minutes, last_played, source, last_scanned, cover_url \
              FROM games \
              ORDER BY playtime_minutes DESC, pct DESC, name ASC;",
         );
@@ -570,6 +585,7 @@ pub async fn games_handler(State(state): State<SharedState>) -> Json<Vec<GameSum
                     last_played: row.get::<_, Option<i64>>(9)?.filter(|&v| v > 0).map(|v| v as u64),
                     source: row.get(10)?,
                     last_scanned: row.get::<_, i64>(11)? as u64,
+                    cover_url: row.get(12)?,
                 })
             });
 
@@ -605,6 +621,7 @@ pub async fn games_handler(State(state): State<SharedState>) -> Json<Vec<GameSum
             last_played: entry.last_played.filter(|&v| v > 0),
             source: entry.source.clone(),
             last_scanned: entry.last_scanned,
+            cover_url: entry.cover_url.clone(),
         })
         .collect();
 
@@ -684,6 +701,7 @@ pub struct SingleGameDetailResponse {
     pub last_played: Option<u64>,
     pub source: String,
     pub last_scanned: u64,
+    pub cover_url: Option<String>,
     pub trophies: Vec<trophyvault_core::storage::SavedTrophy>,
 }
 
@@ -730,6 +748,7 @@ pub async fn single_game_handler(
                 last_played: game.last_played.filter(|&v| v > 0),
                 source: game.source.clone(),
                 last_scanned: game.last_scanned,
+                cover_url: game.cover_url.clone(),
                 trophies,
             }))
         }
@@ -894,14 +913,14 @@ async fn build_settings_status(state: &SharedState) -> SettingsStatusResponse {
         .as_deref()
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false);
-    let cr_url = guard
+    let rv_url = guard
         .settings
-        .cloudredirect_api_url
+        .recompvault_api_url
         .clone()
         .unwrap_or_default();
-    let cr_key_configured = guard
+    let rv_key_configured = guard
         .settings
-        .cloudredirect_api_key
+        .recompvault_api_key
         .as_deref()
         .map(|s| !s.trim().is_empty())
         .unwrap_or(false);
@@ -924,18 +943,21 @@ async fn build_settings_status(state: &SharedState) -> SettingsStatusResponse {
             sync_in_progress: guard.sync_in_progress.load(Ordering::SeqCst),
             cooldown_remaining_secs: guard.cooldown_remaining_secs(now),
         },
-        cloudredirect: CloudRedirectSettingsStatus {
-            configured: !cr_url.trim().is_empty() && cr_key_configured,
-            api_url: cr_url,
-            api_key_configured: cr_key_configured,
-            status: "placeholder",
+        recompvault: RecompVaultSettingsStatus {
+            configured: !rv_url.trim().is_empty() && rv_key_configured,
+            api_url: rv_url,
+            api_key_configured: rv_key_configured,
+            last_sync_at: guard.last_recompvault_sync_at,
+            last_sync_status: guard.last_recompvault_sync_status.clone(),
+            last_sync_message: guard.last_recompvault_sync_message.clone(),
+            sync_in_progress: guard.recompvault_sync_in_progress.load(Ordering::SeqCst),
         },
     }
 }
 
 /// GET /api/settings
 ///
-/// Returns sanitized Website Settings status (Profile, Steam Web API & CloudRedirect API placeholder).
+/// Returns sanitized Website Settings status (Profile, Steam Web API & RecompVault API).
 /// Never exposes secret API keys.
 pub async fn get_settings_handler(State(state): State<SharedState>) -> Json<SettingsStatusResponse> {
     Json(build_settings_status(&state).await)
@@ -943,7 +965,7 @@ pub async fn get_settings_handler(State(state): State<SharedState>) -> Json<Sett
 
 /// PUT/POST /api/settings
 ///
-/// Updates Profile, Steam API, and CloudRedirect API settings
+/// Updates Profile, Steam API, and RecompVault API settings
 /// and persists them to SQLite `metadata` table. Requires Admin Password.
 pub async fn update_settings_handler(
     State(state): State<SharedState>,
@@ -1019,21 +1041,31 @@ pub async fn update_settings_handler(
             }
         }
 
-        if let Some(ref url) = payload.cloudredirect_api_url {
+        let rv_url_input = payload
+            .recompvault_api_url
+            .as_ref()
+            .or(payload.cloudredirect_api_url.as_ref());
+        if let Some(url) = rv_url_input {
             let trimmed = url.trim();
             if trimmed.is_empty() {
-                guard.settings.cloudredirect_api_url = None;
+                guard.settings.recompvault_api_url = None;
             } else {
-                guard.settings.cloudredirect_api_url = Some(trimmed.to_string());
+                guard.settings.recompvault_api_url = Some(trimmed.to_string());
             }
         }
 
-        if payload.clear_cloudredirect_api_key == Some(true) {
-            guard.settings.cloudredirect_api_key = None;
-        } else if let Some(ref key) = payload.cloudredirect_api_key {
+        let clear_rv_key = payload.clear_recompvault_api_key == Some(true)
+            || payload.clear_cloudredirect_api_key == Some(true);
+        if clear_rv_key {
+            guard.settings.recompvault_api_key = None;
+        } else if let Some(key) = payload
+            .recompvault_api_key
+            .as_ref()
+            .or(payload.cloudredirect_api_key.as_ref())
+        {
             let trimmed = key.trim();
             if !trimmed.is_empty() {
-                guard.settings.cloudredirect_api_key = Some(trimmed.to_string());
+                guard.settings.recompvault_api_key = Some(trimmed.to_string());
             }
         }
 
@@ -1055,11 +1087,118 @@ pub async fn update_settings_handler(
     Ok((StatusCode::OK, Json(status)).into_response())
 }
 
+async fn maybe_spawn_recompvault_sync(state: &SharedState, force: bool) {
+    let should_spawn = {
+        let guard = state.read().await;
+        if !guard.is_recompvault_configured() {
+            false
+        } else if guard.recompvault_sync_in_progress.load(Ordering::SeqCst) {
+            false
+        } else if !force {
+            let now = current_timestamp();
+            guard.recompvault_cooldown_remaining_secs(now) == 0
+        } else {
+            true
+        }
+    };
+
+    if should_spawn {
+        let state_bg = state.clone();
+        tokio::spawn(async move {
+            let _ = run_recompvault_sync(state_bg, force).await;
+        });
+    }
+}
+
+/// POST /api/sync/recompvault
+///
+/// Triggers RecompVault API ingestion respecting `STEAM_SYNC_COOLDOWN_SECS`.
+/// Non-blocking by default (`202 Accepted`), spawning a background task that
+/// persists updates to SQLite and notifies connected browsers via SSE `/api/events`.
+/// Passing `?force=true` requires admin authorization to bypass cooldown.
+/// Passing `?wait=true` awaits completion inline.
+pub async fn sync_recompvault_handler(
+    State(state): State<SharedState>,
+    Query(query): Query<SteamSyncQuery>,
+    headers: HeaderMap,
+) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
+    let force = query.force.unwrap_or(false);
+    let wait = query.wait.unwrap_or(false);
+
+    if force {
+        let guard = state.read().await;
+        if !guard.is_admin_authorized(&headers) {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "status": "error",
+                    "message": "Unauthorized: force=true requires admin authorization"
+                })),
+            ));
+        }
+    }
+
+    {
+        let guard = state.read().await;
+        if !guard.is_recompvault_configured() {
+            return Ok((
+                StatusCode::OK,
+                Json(RecompVaultSyncOutcome::NotConfigured {
+                    message: "RecompVault API URL or API key is not configured".to_string(),
+                }),
+            )
+                .into_response());
+        }
+
+        if guard.recompvault_sync_in_progress.load(Ordering::SeqCst) {
+            return Ok((StatusCode::OK, Json(RecompVaultSyncOutcome::InProgress)).into_response());
+        }
+
+        if !force {
+            let now = current_timestamp();
+            let remaining = guard.recompvault_cooldown_remaining_secs(now);
+            if remaining > 0 {
+                return Ok((
+                    StatusCode::OK,
+                    Json(RecompVaultSyncOutcome::Cooldown {
+                        cooldown_remaining_secs: remaining,
+                        cooldown_secs: guard.settings.steam_sync_cooldown_secs,
+                        last_sync_at: guard.last_recompvault_sync_at,
+                    }),
+                )
+                    .into_response());
+            }
+        }
+    }
+
+    if wait {
+        let outcome = run_recompvault_sync(state, force).await;
+        let status_code = match &outcome {
+            RecompVaultSyncOutcome::Failed { .. } => StatusCode::BAD_GATEWAY,
+            _ => StatusCode::OK,
+        };
+        return Ok((status_code, Json(outcome)).into_response());
+    }
+
+    let cooldown_secs = state.read().await.settings.steam_sync_cooldown_secs;
+    let state_bg = state.clone();
+    tokio::spawn(async move {
+        let _ = run_recompvault_sync(state_bg, force).await;
+    });
+
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(RecompVaultSyncOutcome::Started { cooldown_secs }),
+    )
+        .into_response())
+}
+
 /// POST /api/sync/steam
 ///
 /// Triggers Steam Web API ingestion respecting `STEAM_SYNC_COOLDOWN_SECS`.
 /// Non-blocking by default (`202 Accepted`), spawning a background task that
 /// persists updates to SQLite and notifies connected browsers via SSE `/api/events`.
+/// When RecompVault is configured, also spawns a background RecompVault sync if eligible.
 /// Passing `?force=true` requires admin authorization to bypass cooldown.
 /// Passing `?wait=true` awaits completion inline.
 pub async fn sync_steam_handler(
@@ -1082,6 +1221,9 @@ pub async fn sync_steam_handler(
             ));
         }
     }
+
+    // Trigger RecompVault sync in background alongside Steam sync if configured & off cooldown
+    maybe_spawn_recompvault_sync(&state, force).await;
 
     // Fast pre-flight check before spawning background sync
     {

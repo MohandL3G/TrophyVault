@@ -451,6 +451,7 @@ pub fn is_protected_non_steam_entry(entry: &SavedGameEntry) -> bool {
     let plat_lower = entry.platform.to_lowercase();
     entry.source == "manual"
         || entry.source == "shortcut"
+        || entry.source == "recompvault"
         || plat_lower.contains("port")
         || plat_lower.contains("recomp")
         || plat_lower.contains("decomp")
@@ -572,6 +573,7 @@ pub fn merge_steam_game_entry(
                 last_played: incoming_last_played,
                 source: "steam".to_string(),
                 last_scanned: now,
+                cover_url: None,
                 trophies,
             },
         );
@@ -1008,6 +1010,7 @@ mod tests {
                 last_played: Some(1730000000),
                 source: "manual".to_string(),
                 last_scanned: 1730000000,
+                cover_url: None,
                 trophies: Vec::new(),
             },
         );
@@ -1029,6 +1032,7 @@ mod tests {
                 last_played: Some(1731000000),
                 source: "steam".to_string(),
                 last_scanned: 1731000000,
+                cover_url: None,
                 trophies: vec![SavedTrophy {
                     id: "ACH_OLD".to_string(),
                     name: "Old Trophy".to_string(),

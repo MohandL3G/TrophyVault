@@ -77,7 +77,8 @@ pub fn init_db_schema(conn: &Connection) -> SqliteResult<()> {
             playtime_minutes INTEGER NOT NULL DEFAULT 0,
             last_played INTEGER,
             source TEXT NOT NULL DEFAULT '',
-            last_scanned INTEGER NOT NULL DEFAULT 0
+            last_scanned INTEGER NOT NULL DEFAULT 0,
+            cover_url TEXT
         );
 
         CREATE TABLE IF NOT EXISTS trophies (
@@ -117,6 +118,7 @@ pub fn init_db_schema(conn: &Connection) -> SqliteResult<()> {
 
     // Backward-compatibility schema upgrades for existing SQLite databases
     let _ = conn.execute("ALTER TABLE games ADD COLUMN base_playtime_minutes INTEGER NOT NULL DEFAULT 0;", []);
+    let _ = conn.execute("ALTER TABLE games ADD COLUMN cover_url TEXT;", []);
     let _ = conn.execute("ALTER TABLE trophies ADD COLUMN unlocked INTEGER NOT NULL DEFAULT 0;", []);
 
     Ok(())
@@ -297,8 +299,8 @@ pub fn save_library_database_to_sqlite(
     tx.execute("DELETE FROM games;", [])?;
     {
         let mut game_stmt = tx.prepare(
-            "INSERT OR REPLACE INTO games (id, name, platform, appid, unlocked, total, pct, platinum, playtime_minutes, last_played, source, last_scanned, base_playtime_minutes)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13);"
+            "INSERT OR REPLACE INTO games (id, name, platform, appid, unlocked, total, pct, platinum, playtime_minutes, last_played, source, last_scanned, base_playtime_minutes, cover_url)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14);"
         )?;
 
         let mut trophy_stmt = tx.prepare(
@@ -321,6 +323,7 @@ pub fn save_library_database_to_sqlite(
                 game.source,
                 game.last_scanned as i64,
                 game.base_playtime_minutes as i64,
+                game.cover_url,
             ])?;
 
             for trophy in &game.trophies {
@@ -432,11 +435,28 @@ pub fn load_library_database_from_sqlite(
     }
 
     // 3. Load games
+    let has_cover_url: bool = conn
+        .prepare("PRAGMA table_info(games);")
+        .and_then(|mut s| {
+            let mut rows = s.query([])?;
+            while let Some(row) = rows.next()? {
+                let col_name: String = row.get(1)?;
+                if col_name == "cover_url" {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+        .unwrap_or(false);
+
     let mut games: HashMap<String, SavedGameEntry> = HashMap::new();
     {
-        let mut game_stmt = conn.prepare(
-            "SELECT id, name, platform, appid, unlocked, total, pct, platinum, playtime_minutes, last_played, source, last_scanned, base_playtime_minutes FROM games;"
-        )?;
+        let select_sql = if has_cover_url {
+            "SELECT id, name, platform, appid, unlocked, total, pct, platinum, playtime_minutes, last_played, source, last_scanned, base_playtime_minutes, cover_url FROM games;"
+        } else {
+            "SELECT id, name, platform, appid, unlocked, total, pct, platinum, playtime_minutes, last_played, source, last_scanned, base_playtime_minutes, NULL FROM games;"
+        };
+        let mut game_stmt = conn.prepare(select_sql)?;
         let rows = game_stmt.query_map([], |row| {
             Ok(SavedGameEntry {
                 id: row.get(0)?,
@@ -452,6 +472,7 @@ pub fn load_library_database_from_sqlite(
                 source: row.get(10)?,
                 last_scanned: row.get::<_, i64>(11)? as u64,
                 base_playtime_minutes: row.get::<_, Option<i64>>(12)?.unwrap_or(0) as u32,
+                cover_url: row.get(13)?,
                 trophies: Vec::new(),
             })
         })?;
@@ -635,6 +656,7 @@ mod tests {
                 last_played: Some(1732000000),
                 source: "steam".to_string(),
                 last_scanned: 1732000100,
+                cover_url: None,
                 trophies: vec![
                     SavedTrophy {
                         id: "1".to_string(),
@@ -672,6 +694,7 @@ mod tests {
                 last_played: Some(1732100000),
                 source: "steam".to_string(),
                 last_scanned: 1732100500,
+                cover_url: None,
                 trophies: vec![SavedTrophy {
                     id: "1".to_string(),
                     name: "Elden Ring".to_string(),

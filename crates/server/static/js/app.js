@@ -68,6 +68,7 @@ class TrophyVaultApp {
     this.autoRefreshInterval = null;
     this.syncPollTimer = null;
     this.steamSyncActive = false;
+    this.recompVaultSyncActive = false;
     this.settingsCache = null;
 
     // Cache DOM Elements
@@ -125,13 +126,15 @@ class TrophyVaultApp {
       avatarDeleteBtn: document.getElementById('avatarDeleteBtn'),
       avatarSaveBtn: document.getElementById('avatarSaveBtn'),
       steamKeyStatusPill: document.getElementById('steamKeyStatusPill'),
-      crStatusPill: document.getElementById('crStatusPill'),
+      rvStatusPill: document.getElementById('rvStatusPill'),
       settingsSteamId: document.getElementById('settingsSteamId'),
       settingsCooldownSecs: document.getElementById('settingsCooldownSecs'),
       settingsSteamApiKey: document.getElementById('settingsSteamApiKey'),
       steamSyncMetaText: document.getElementById('steamSyncMetaText'),
-      settingsCrUrl: document.getElementById('settingsCrUrl'),
-      settingsCrKey: document.getElementById('settingsCrKey'),
+      settingsRvUrl: document.getElementById('settingsRvUrl'),
+      settingsRvKey: document.getElementById('settingsRvKey'),
+      rvSyncMetaText: document.getElementById('rvSyncMetaText'),
+      settingsForceSyncRvBtn: document.getElementById('settingsForceSyncRvBtn'),
       settingsAdminPassword: document.getElementById('settingsAdminPassword'),
 
       // Game Modal
@@ -189,6 +192,7 @@ class TrophyVaultApp {
     this.updateShareEmbedConfig();
     this.refreshSettingsStatus();
     this.triggerSteamAutoSync({ auto: true });
+    this.triggerRecompVaultAutoSync({ auto: true });
   }
 
   /**
@@ -288,6 +292,7 @@ class TrophyVaultApp {
     this.dom.settingsCancelBtn?.addEventListener('click', () => this.closeModal(this.dom.settingsModal));
     this.dom.settingsSaveBtn?.addEventListener('click', () => this.saveSettings());
     this.dom.settingsForceSyncBtn?.addEventListener('click', () => this.forceSyncFromSettingsModal());
+    this.dom.settingsForceSyncRvBtn?.addEventListener('click', () => this.forceSyncRecompVaultFromSettingsModal());
 
     // Real-time search
     this.dom.searchInput?.addEventListener('input', (e) => {
@@ -492,6 +497,10 @@ class TrophyVaultApp {
           this.setSteamSyncUiState(false);
           this.showToast('Steam library synced!', 'Dashboard refreshed with latest data.');
         }
+        if (this.recompVaultSyncActive) {
+          this.recompVaultSyncActive = false;
+          this.showToast('RecompVault library synced!', 'Dashboard refreshed with latest data.');
+        }
       });
 
       source.addEventListener('message', (event) => {
@@ -501,6 +510,10 @@ class TrophyVaultApp {
           if (this.steamSyncActive) {
             this.setSteamSyncUiState(false);
             this.showToast('Steam library synced!', 'Dashboard refreshed with latest data.');
+          }
+          if (this.recompVaultSyncActive) {
+            this.recompVaultSyncActive = false;
+            this.showToast('RecompVault library synced!', 'Dashboard refreshed with latest data.');
           }
         }
       });
@@ -547,7 +560,7 @@ class TrophyVaultApp {
       ]);
 
       if (this.dom.appVersionBadge) {
-        const rawVer = health?.version ? String(health.version).trim() : '0.2.0';
+        const rawVer = health?.version ? String(health.version).trim() : '0.2.1';
         this.dom.appVersionBadge.textContent = rawVer.startsWith('v') ? rawVer : `v${rawVer}`;
       }
 
@@ -659,7 +672,7 @@ class TrophyVaultApp {
     // Filter by platform
     if (this.selectedPlatform !== 'all') {
       result = result.filter(g => {
-        const norm = normalizePlatform(g.platform).toLowerCase();
+        const norm = normalizePlatform(g.platform, g.source).toLowerCase();
         return norm === this.selectedPlatform;
       });
     }
@@ -741,6 +754,20 @@ class TrophyVaultApp {
   }
 
   /**
+   * Resolve banner image URL for a game card/modal (cover_url -> Steam header -> fallback SVG)
+   */
+  getGameBannerUrl(game) {
+    const coverUrl = game?.cover_url ? String(game.cover_url).trim() : '';
+    if (coverUrl && (coverUrl.startsWith('https://') || coverUrl.startsWith('http://') || coverUrl.startsWith('/'))) {
+      return coverUrl;
+    }
+    if (game?.appid && /^\d+$/.test(String(game.appid))) {
+      return `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${game.appid}/header.jpg`;
+    }
+    return generateFallbackBanner(game?.name, game?.platform);
+  }
+
+  /**
    * Render Grid View cards
    */
   renderGamesGrid() {
@@ -758,17 +785,15 @@ class TrophyVaultApp {
         card.classList.add('is-perfect');
       }
 
-      const bannerUrl = game.appid && /^\d+$/.test(game.appid)
-        ? `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${game.appid}/header.jpg`
-        : generateFallbackBanner(game.name, game.platform);
+      const bannerUrl = this.getGameBannerUrl(game);
 
       const lastPlayedStr = game.last_played > 0 ? formatTrophyUnlockTime(game.last_played) : null;
 
       card.innerHTML = `
         <div class="hud-card-banner">
-          <img class="hud-card-banner-img" src="${bannerUrl}" alt="${this.escapeHtml(game.name)}" loading="lazy">
+          <img class="hud-card-banner-img" src="${this.escapeHtml(bannerUrl)}" alt="${this.escapeHtml(game.name)}" loading="lazy">
           <div class="hud-card-banner-overlay"></div>
-          <span class="hud-card-platform-tag">${normalizePlatform(game.platform)}</span>
+          <span class="hud-card-platform-tag">${this.escapeHtml(normalizePlatform(game.platform, game.source))}</span>
           ${isCompleted ? `
             <div class="hud-card-plat-badge" title="100% Completed">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
@@ -830,9 +855,7 @@ class TrophyVaultApp {
         row.classList.add('is-perfect');
       }
 
-      const bannerUrl = game.appid && /^\d+$/.test(game.appid)
-        ? `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${game.appid}/header.jpg`
-        : generateFallbackBanner(game.name, game.platform);
+      const bannerUrl = this.getGameBannerUrl(game);
 
       let statusBadge = '<span class="table-status-pill status-in-progress">In Progress</span>';
       if (isCompleted) {
@@ -846,11 +869,11 @@ class TrophyVaultApp {
       row.innerHTML = `
         <td class="col-game">
           <div class="table-game-wrap">
-            <img class="table-game-thumb" src="${bannerUrl}" alt="${this.escapeHtml(game.name)}" loading="lazy">
+            <img class="table-game-thumb" src="${this.escapeHtml(bannerUrl)}" alt="${this.escapeHtml(game.name)}" loading="lazy">
             <span class="table-game-name">${this.escapeHtml(game.name)}</span>
           </div>
         </td>
-        <td class="col-platform">${normalizePlatform(game.platform)}</td>
+        <td class="col-platform">${this.escapeHtml(normalizePlatform(game.platform, game.source))}</td>
         <td class="col-progress">
           <div style="display: flex; align-items: center; gap: 8px;">
             <div class="hud-card-progress" style="width: 80px;">
@@ -935,21 +958,25 @@ class TrophyVaultApp {
     }
 
     // Set Header Banner
-    const bannerUrl = game.appid && /^\d+$/.test(game.appid)
-      ? `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${game.appid}/header.jpg`
-      : generateFallbackBanner(game.name, game.platform);
+    const bannerUrl = this.getGameBannerUrl(game);
 
     if (this.dom.modalGameBanner) {
-      this.dom.modalGameBanner.style.backgroundImage = `url('${bannerUrl}')`;
+      this.dom.modalGameBanner.style.backgroundImage = `url('${bannerUrl.replace(/'/g, '%27')}')`;
     }
     if (this.dom.modalGamePlatform) {
-      this.dom.modalGamePlatform.textContent = normalizePlatform(game.platform).toUpperCase();
+      this.dom.modalGamePlatform.textContent = normalizePlatform(game.platform, game.source).toUpperCase();
     }
     if (this.dom.modalGameTitle) {
       this.dom.modalGameTitle.textContent = game.name;
     }
     if (this.dom.modalGameAppid) {
-      this.dom.modalGameAppid.textContent = `AppID: ${game.appid || 'N/A'}`;
+      if (game.appid) {
+        this.dom.modalGameAppid.textContent = `AppID: ${game.appid}`;
+      } else if (game.source === 'recompvault' && game.id) {
+        this.dom.modalGameAppid.textContent = `RecompVault: ${String(game.id).replace(/^recompvault:/, '')}`;
+      } else {
+        this.dom.modalGameAppid.textContent = 'AppID: N/A';
+      }
     }
     if (this.dom.modalGamePlaytime) {
       this.dom.modalGamePlaytime.textContent = `Playtime: ${formatPlaytime(game.playtime_minutes)}`;
@@ -1142,7 +1169,7 @@ class TrophyVaultApp {
     this.games.forEach((game, index) => {
       const opt = document.createElement('option');
       opt.value = game.appid || game.id || String(index);
-      opt.textContent = `${game.name} (${normalizePlatform(game.platform)})`;
+      opt.textContent = `${game.name} (${normalizePlatform(game.platform, game.source)})`;
       this.dom.singleGameSelect.appendChild(opt);
     });
 
@@ -1464,7 +1491,7 @@ class TrophyVaultApp {
   }
 
   /**
-   * Fetch and cache Two Settings status
+   * Fetch and cache Settings status
    */
   async refreshSettingsStatus() {
     const settings = await this.api.getSettings();
@@ -1476,6 +1503,11 @@ class TrophyVaultApp {
       this.startSyncPolling();
     } else if (this.steamSyncActive) {
       this.setSteamSyncUiState(false);
+    }
+
+    if (settings.recompvault?.sync_in_progress) {
+      this.recompVaultSyncActive = true;
+      this.startSyncPolling();
     }
     return settings;
   }
@@ -1495,7 +1527,7 @@ class TrophyVaultApp {
   }
 
   /**
-   * Poll settings status while a background Steam sync is active (SSE backup)
+   * Poll settings status while a background Steam or RecompVault sync is active (SSE backup)
    */
   startSyncPolling() {
     if (this.syncPollTimer) return;
@@ -1505,18 +1537,32 @@ class TrophyVaultApp {
       const settings = await this.api.getSettings();
       if (settings) {
         this.settingsCache = settings;
-        if (!settings.steam?.sync_in_progress) {
+        const steamBusy = Boolean(settings.steam?.sync_in_progress);
+        const rvBusy = Boolean(settings.recompvault?.sync_in_progress);
+
+        if (!steamBusy && this.steamSyncActive) {
+          this.setSteamSyncUiState(false);
+          await this.loadData({ silent: true });
+          if (settings.steam?.last_sync_status === 'ok') {
+            this.showToast('Steam library synced!', settings.steam?.last_sync_message || '');
+          } else if (settings.steam?.last_sync_status === 'error') {
+            this.showToast('Steam sync failed', settings.steam?.last_sync_message || 'Check Settings');
+          }
+        }
+
+        if (!rvBusy && this.recompVaultSyncActive) {
+          this.recompVaultSyncActive = false;
+          await this.loadData({ silent: true });
+          if (settings.recompvault?.last_sync_status === 'ok') {
+            this.showToast('RecompVault library synced!', settings.recompvault?.last_sync_message || '');
+          } else if (settings.recompvault?.last_sync_status === 'error') {
+            this.showToast('RecompVault sync failed', settings.recompvault?.last_sync_message || 'Check Settings');
+          }
+        }
+
+        if (!steamBusy && !rvBusy) {
           clearInterval(this.syncPollTimer);
           this.syncPollTimer = null;
-          if (this.steamSyncActive) {
-            this.setSteamSyncUiState(false);
-            await this.loadData({ silent: true });
-            if (settings.steam?.last_sync_status === 'ok') {
-              this.showToast('Steam library synced!', settings.steam?.last_sync_message || '');
-            } else if (settings.steam?.last_sync_status === 'error') {
-              this.showToast('Steam sync failed', settings.steam?.last_sync_message || 'Check Settings');
-            }
-          }
           return;
         }
       }
@@ -1524,8 +1570,37 @@ class TrophyVaultApp {
         clearInterval(this.syncPollTimer);
         this.syncPollTimer = null;
         this.setSteamSyncUiState(false);
+        this.recompVaultSyncActive = false;
       }
     }, 3000);
+  }
+
+  /**
+   * Trigger non-blocking RecompVault sync on dashboard open or manual click
+   */
+  async triggerRecompVaultAutoSync({ auto = true, force = false, password = '' } = {}) {
+    try {
+      const res = await this.api.syncRecompVault({ force, password });
+      if (res.status === 'started' || res.status === 'in_progress') {
+        this.recompVaultSyncActive = true;
+        this.startSyncPolling();
+        if (!auto) {
+          this.showToast('RecompVault sync started', 'Fetching tracked recomp games in background...');
+        }
+      } else if (res.status === 'cooldown' && !auto) {
+        const secs = res.cooldown_remaining_secs || 0;
+        const mins = Math.floor(secs / 60);
+        const rem = secs % 60;
+        const waitText = mins > 0 ? `${mins}m ${rem}s` : `${rem}s`;
+        this.showToast('RecompVault sync on cooldown', `Next auto-sync in ${waitText} (use Settings for Force Sync).`);
+      } else if (res.status === 'not_configured' && !auto) {
+        this.showToast('RecompVault API not configured', 'Enter RecompVault URL and API key in Settings.');
+      }
+    } catch (err) {
+      if (!auto) {
+        this.showToast('RecompVault sync failed', err.message || 'Unknown error');
+      }
+    }
   }
 
   /**
@@ -1567,7 +1642,7 @@ class TrophyVaultApp {
     if (settings) {
       const profile = settings.profile || {};
       const steam = settings.steam || {};
-      const cr = settings.cloudredirect || {};
+      const rv = settings.recompvault || {};
 
       if (this.dom.settingsUsername) {
         this.dom.settingsUsername.value = profile.username ?? this.stats?.username ?? 'MohandL3G';
@@ -1597,18 +1672,24 @@ class TrophyVaultApp {
         this.dom.steamSyncMetaText.textContent = `Last sync: ${lastAt}${msg}`;
       }
 
-      if (this.dom.settingsCrUrl) this.dom.settingsCrUrl.value = cr.api_url || '';
+      if (this.dom.settingsRvUrl) this.dom.settingsRvUrl.value = rv.api_url || '';
 
-      if (this.dom.settingsCrKey) {
-        this.dom.settingsCrKey.value = '';
-        this.dom.settingsCrKey.placeholder = cr.api_key_configured
+      if (this.dom.settingsRvKey) {
+        this.dom.settingsRvKey.value = '';
+        this.dom.settingsRvKey.placeholder = rv.api_key_configured
           ? 'Configured (leave blank to keep existing key)'
-          : 'Optional CloudRedirect API key';
+          : 'Enter RecompVault API key';
       }
 
-      if (this.dom.crStatusPill) {
-        this.dom.crStatusPill.textContent = cr.configured ? 'CONFIGURED (STANDBY)' : 'STANDBY PLACEHOLDER';
-        this.dom.crStatusPill.className = `hud-status-pill ${cr.configured ? 'pill-ok' : 'pill-muted'}`;
+      if (this.dom.rvStatusPill) {
+        this.dom.rvStatusPill.textContent = rv.configured ? 'CONFIGURED' : 'NOT CONFIGURED';
+        this.dom.rvStatusPill.className = `hud-status-pill ${rv.configured ? 'pill-ok' : 'pill-warn'}`;
+      }
+
+      if (this.dom.rvSyncMetaText) {
+        const lastAt = rv.last_sync_at ? formatTrophyUnlockTime(rv.last_sync_at) : 'Never';
+        const msg = rv.last_sync_message ? ` • ${rv.last_sync_message}` : '';
+        this.dom.rvSyncMetaText.textContent = `Last sync: ${lastAt}${msg}`;
       }
     } else {
       if (this.dom.settingsUsername) {
@@ -1628,7 +1709,7 @@ class TrophyVaultApp {
   }
 
   /**
-   * Save Website Settings (Profile, Avatar if newly cropped, Steam API, CloudRedirect placeholder)
+   * Save Website Settings (Profile, Avatar if newly cropped, Steam API, RecompVault API)
    */
   async saveSettings() {
     const password = this.dom.settingsAdminPassword?.value.trim();
@@ -1646,14 +1727,14 @@ class TrophyVaultApp {
       slogan,
       steam_id: this.dom.settingsSteamId?.value.trim() || '76561198423209668',
       steam_sync_cooldown_secs: Number(this.dom.settingsCooldownSecs?.value ?? 300),
-      cloudredirect_api_url: this.dom.settingsCrUrl?.value.trim() || '',
+      recompvault_api_url: this.dom.settingsRvUrl?.value.trim() || '',
     };
 
     const steamKey = this.dom.settingsSteamApiKey?.value.trim();
     if (steamKey) payload.steam_api_key = steamKey;
 
-    const crKey = this.dom.settingsCrKey?.value.trim();
-    if (crKey) payload.cloudredirect_api_key = crKey;
+    const rvKey = this.dom.settingsRvKey?.value.trim();
+    if (rvKey) payload.recompvault_api_key = rvKey;
 
     const btn = this.dom.settingsSaveBtn;
     if (btn) {
@@ -1713,6 +1794,21 @@ class TrophyVaultApp {
     sessionStorage.setItem('trophyvault_admin_pass', password);
     this.closeModal(this.dom.settingsModal);
     await this.triggerSteamAutoSync({ auto: false, force: true, password });
+  }
+
+  /**
+   * Force immediate RecompVault sync from Settings Modal
+   */
+  async forceSyncRecompVaultFromSettingsModal() {
+    const password = this.dom.settingsAdminPassword?.value.trim();
+    if (!password) {
+      this.showToast('Admin Password required', 'Enter Admin Password to force sync RecompVault.');
+      this.dom.settingsAdminPassword?.focus();
+      return;
+    }
+    sessionStorage.setItem('trophyvault_admin_pass', password);
+    this.closeModal(this.dom.settingsModal);
+    await this.triggerRecompVaultAutoSync({ auto: false, force: true, password });
   }
 
   /**

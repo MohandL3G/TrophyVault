@@ -33,6 +33,7 @@ fn create_test_db() -> LibraryDatabase {
             last_played: Some(1730000000),
             source: "steam".to_string(),
             last_scanned: 1730000000,
+            cover_url: None,
             trophies: vec![SavedTrophy {
                 id: "0".to_string(),
                 name: "The Dark Soul".to_string(),
@@ -59,6 +60,7 @@ fn create_test_db() -> LibraryDatabase {
             last_played: Some(1730100000),
             source: "steam".to_string(),
             last_scanned: 1730100000,
+            cover_url: None,
             trophies: Vec::new(),
         },
     );
@@ -124,7 +126,7 @@ async fn test_health_endpoint() {
     let body: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
     assert_eq!(body["status"], "ok");
     assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(body["version"], "0.2.0");
+    assert_eq!(body["version"], "0.2.1");
 }
 
 #[tokio::test]
@@ -565,6 +567,7 @@ async fn test_sync_success_and_state_update() {
             last_played: Some(1730300000),
             source: "steam".to_string(),
             last_scanned: 1730300000,
+            cover_url: None,
             trophies: Vec::new(),
         },
     );
@@ -692,6 +695,7 @@ async fn test_incremental_update_sync_preserves_unmentioned_games() {
             last_played: Some(1730500000),
             source: "steam".to_string(),
             last_scanned: 1730500000,
+            cover_url: None,
             trophies: Vec::new(),
         },
     );
@@ -713,6 +717,7 @@ async fn test_incremental_update_sync_preserves_unmentioned_games() {
             last_played: Some(1730500000),
             source: "steam".to_string(),
             last_scanned: 1730500000,
+            cover_url: None,
             trophies: Vec::new(),
         },
     );
@@ -778,6 +783,7 @@ async fn test_full_sync_overwrites_entire_games_database() {
             last_played: Some(1730500000),
             source: "steam".to_string(),
             last_scanned: 1730500000,
+            cover_url: None,
             trophies: Vec::new(),
         },
     );
@@ -1161,15 +1167,16 @@ async fn test_settings_get_never_exposes_secrets_and_defaults() {
     assert_eq!(json["steam"]["steam_id"], "76561198423209668");
     assert_eq!(json["steam"]["cooldown_secs"], 300);
     assert_eq!(json["steam"]["sync_in_progress"], false);
-    assert_eq!(json["cloudredirect"]["configured"], false);
-    assert_eq!(json["cloudredirect"]["api_key_configured"], false);
-    assert_eq!(json["cloudredirect"]["status"], "placeholder");
+    assert_eq!(json["recompvault"]["configured"], false);
+    assert_eq!(json["recompvault"]["api_url"], "");
+    assert_eq!(json["recompvault"]["api_key_configured"], false);
+    assert_eq!(json["recompvault"]["sync_in_progress"], false);
     assert!(json["steam"].get("api_key").is_none());
     assert!(json["steam"].get("api_key_from_env").is_none());
     assert!(json["steam"].get("api_key_source").is_none());
-    assert!(json["cloudredirect"].get("api_key").is_none());
-    assert!(json["cloudredirect"].get("api_key_from_env").is_none());
-    assert!(json["cloudredirect"].get("api_url_source").is_none());
+    assert!(json["recompvault"].get("api_key").is_none());
+    assert!(json["recompvault"].get("api_key_from_env").is_none());
+    assert!(json["recompvault"].get("api_url_source").is_none());
 }
 
 #[tokio::test]
@@ -1198,8 +1205,8 @@ async fn test_settings_update_requires_admin_and_persists_to_sqlite() {
         "steam_api_key": "secret-steam-key-12345",
         "steam_id": "76561198000012345",
         "steam_sync_cooldown_secs": 120,
-        "cloudredirect_api_url": "https://cr.mohandl3g.ly",
-        "cloudredirect_api_key": "cr-secret-999"
+        "recompvault_api_url": "https://recompapi.mohandl3g.ly",
+        "recompvault_api_key": "rv-secret-999"
     });
 
     // 1. Unauthenticated -> 401
@@ -1251,7 +1258,7 @@ async fn test_settings_update_requires_admin_and_persists_to_sqlite() {
     let bytes = res3.into_body().collect().await.unwrap().to_bytes();
     let body_str = String::from_utf8(bytes.to_vec()).unwrap();
     assert!(!body_str.contains("secret-steam-key-12345"));
-    assert!(!body_str.contains("cr-secret-999"));
+    assert!(!body_str.contains("rv-secret-999"));
 
     let json: serde_json::Value = serde_json::from_str(&body_str).unwrap();
     assert_eq!(json["profile"]["username"], "VaultAdmin");
@@ -1259,9 +1266,10 @@ async fn test_settings_update_requires_admin_and_persists_to_sqlite() {
     assert_eq!(json["steam"]["api_key_configured"], true);
     assert_eq!(json["steam"]["steam_id"], "76561198000012345");
     assert_eq!(json["steam"]["cooldown_secs"], 120);
-    assert_eq!(json["cloudredirect"]["configured"], true);
-    assert_eq!(json["cloudredirect"]["api_url"], "https://cr.mohandl3g.ly");
-    assert_eq!(json["cloudredirect"]["api_key_configured"], true);
+    assert_eq!(json["recompvault"]["configured"], true);
+    assert_eq!(json["recompvault"]["api_url"], "https://recompapi.mohandl3g.ly");
+    assert_eq!(json["recompvault"]["api_key_configured"], true);
+    assert_eq!(json["recompvault"]["sync_in_progress"], false);
 
     // 4. Reload AppState from disk and verify SQLite metadata persistence survives restart
     let reloaded_state = AppState::new(&config);
@@ -1274,12 +1282,12 @@ async fn test_settings_update_requires_admin_and_persists_to_sqlite() {
     assert_eq!(reloaded_state.settings.steam_id, "76561198000012345");
     assert_eq!(reloaded_state.settings.steam_sync_cooldown_secs, 120);
     assert_eq!(
-        reloaded_state.settings.cloudredirect_api_url.as_deref(),
-        Some("https://cr.mohandl3g.ly")
+        reloaded_state.settings.recompvault_api_url.as_deref(),
+        Some("https://recompapi.mohandl3g.ly")
     );
     assert_eq!(
-        reloaded_state.settings.cloudredirect_api_key.as_deref(),
-        Some("cr-secret-999")
+        reloaded_state.settings.recompvault_api_key.as_deref(),
+        Some("rv-secret-999")
     );
 
     // 5. Verify DB-only strictness: AppState::new ignores config values and loads strictly from SQLite metadata
@@ -1596,5 +1604,359 @@ async fn test_steam_sync_mock_server_ingestion_monotonic_and_cooldown() {
     let force_bytes = force_auth.into_body().collect().await.unwrap().to_bytes();
     let force_json: serde_json::Value = serde_json::from_slice(&force_bytes).unwrap();
     assert_eq!(force_json["status"], "started");
+}
+
+#[tokio::test]
+async fn test_recompvault_legacy_cloudredirect_migration_and_aliases() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let db_path = temp_dir.path().join("migration_test.db");
+    let static_dir = temp_dir.path().join("static");
+    std::fs::create_dir_all(&static_dir).unwrap();
+
+    // Seed legacy cloudredirect_* keys directly in SQLite metadata
+    {
+        let conn = trophyvault_core::db::open_or_create_db(&db_path).unwrap();
+        trophyvault_core::db::set_metadata(&conn, "cloudredirect_api_url", "https://recompapi.mohandl3g.ly").unwrap();
+        trophyvault_core::db::set_metadata(&conn, "cloudredirect_api_key", "legacy-key-123").unwrap();
+    }
+
+    let config = ServerConfig {
+        port: 5050,
+        api_key: String::new(),
+        admin_password: "admin-pass-123".to_string(),
+        db_path: db_path.clone(),
+        avatar_path: temp_dir.path().join("avatar.png"),
+        static_dir: static_dir.clone(),
+        ..ServerConfig::default()
+    };
+
+    let state = AppState::new(&config);
+    assert_eq!(
+        state.settings.recompvault_api_url.as_deref(),
+        Some("https://recompapi.mohandl3g.ly")
+    );
+    assert_eq!(
+        state.settings.recompvault_api_key.as_deref(),
+        Some("legacy-key-123")
+    );
+
+    // Verify metadata table migrated keys cleanly
+    {
+        let conn = trophyvault_core::db::open_or_create_db(&db_path).unwrap();
+        let meta = trophyvault_core::db::get_all_metadata(&conn).unwrap();
+        assert_eq!(
+            meta.get("recompvault_api_url").map(String::as_str),
+            Some("https://recompapi.mohandl3g.ly")
+        );
+        assert_eq!(
+            meta.get("recompvault_api_key").map(String::as_str),
+            Some("legacy-key-123")
+        );
+        assert!(!meta.contains_key("cloudredirect_api_url"));
+        assert!(!meta.contains_key("cloudredirect_api_key"));
+    }
+
+    // Verify PUT /api/settings accepts legacy cloudredirect_* aliases
+    let app = create_app(Arc::new(RwLock::new(state)), static_dir);
+    let alias_update = serde_json::json!({
+        "cloudredirect_api_url": "https://recomp-alias.mohandl3g.ly",
+        "cloudredirect_api_key": "alias-secret-456"
+    });
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/settings")
+                .method("PUT")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("X-Admin-Password", "admin-pass-123")
+                .body(Body::from(alias_update.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(json["recompvault"]["configured"], true);
+    assert_eq!(json["recompvault"]["api_url"], "https://recomp-alias.mohandl3g.ly");
+    assert_eq!(json["recompvault"]["api_key_configured"], true);
+}
+
+#[tokio::test]
+async fn test_recompvault_sync_mock_server_monotonic_and_steam_preserved() {
+    use axum::routing::get;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let fetch_calls = Arc::new(AtomicUsize::new(0));
+    let fetch_calls_clone = Arc::clone(&fetch_calls);
+    let second_phase = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let second_phase_clone = Arc::clone(&second_phase);
+
+    let mock_router = axum::Router::new().route(
+        "/api/v1/export/trophyvault",
+        get(move |headers: axum::http::HeaderMap| {
+            let calls = Arc::clone(&fetch_calls_clone);
+            let phase2 = Arc::clone(&second_phase_clone);
+            async move {
+                let auth = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if auth != "Bearer rv-test-secret" {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        axum::Json(serde_json::json!({ "error": "Unauthorized" })),
+                    );
+                }
+                calls.fetch_add(1, Ordering::SeqCst);
+
+                let is_phase2 = phase2.load(Ordering::SeqCst);
+                let mm_playtime = if is_phase2 { 100 } else { 420 };
+                let mm_last_played = if is_phase2 { 1700000000u64 } else { 1735000000u64 };
+                let mm_cover = if is_phase2 {
+                    serde_json::Value::Null
+                } else {
+                    serde_json::json!("https://cdn.example.com/mm-cover.jpg")
+                };
+
+                (
+                    StatusCode::OK,
+                    axum::Json(serde_json::json!({
+                        "schema_version": 1,
+                        "source": "recompvault",
+                        "exported_at": 1735000100,
+                        "games": [
+                            {
+                                "slug": "majoras-mask-recomp",
+                                "title": "Zelda: Majora's Mask Recompiled",
+                                "platform": "N64 Recomp",
+                                "playtime_minutes": mm_playtime,
+                                "last_played": mm_last_played,
+                                "session_count": 5,
+                                "unlocked": 8,
+                                "total": 10,
+                                "cover_url": mm_cover
+                            },
+                            {
+                                "slug": "unleashed-recompiled",
+                                "title": "Sonic Unleashed Recompiled",
+                                "platform": "",
+                                "playtime_minutes": 95,
+                                "last_played": null,
+                                "session_count": 2,
+                                "unlocked": 20,
+                                "total": 20,
+                                "cover_url": null
+                            }
+                        ]
+                    })),
+                )
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let db_path = temp_dir.path().join("recompvault_sync_test.db");
+    let static_dir = temp_dir.path().join("static");
+    std::fs::create_dir_all(&static_dir).unwrap();
+
+    let config = ServerConfig {
+        port: 5050,
+        api_key: "sync-token".to_string(),
+        admin_password: "admin-pass-123".to_string(),
+        db_path: db_path.clone(),
+        avatar_path: temp_dir.path().join("avatar.png"),
+        static_dir: static_dir.clone(),
+        ..ServerConfig::default()
+    };
+
+    // Seed DB with Steam games (DARK SOULS III + Palworld)
+    let state = Arc::new(RwLock::new(AppState::with_database(&config, create_test_db())));
+    let app = create_app(state, static_dir);
+
+    // 1. Before configuration: POST /api/sync/recompvault -> not_configured
+    let unconf_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/sync/recompvault?wait=true")
+                .method("POST")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unconf_res.status(), StatusCode::OK);
+    let unconf_json: serde_json::Value = serde_json::from_slice(
+        &unconf_res.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(unconf_json["status"], "not_configured");
+
+    // 2. Configure RecompVault via PUT /api/settings
+    let settings_payload = serde_json::json!({
+        "recompvault_api_url": format!("http://{}", mock_addr),
+        "recompvault_api_key": "rv-test-secret"
+    });
+    let settings_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/settings")
+                .method("PUT")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("X-Admin-Password", "admin-pass-123")
+                .body(Body::from(settings_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(settings_res.status(), StatusCode::OK);
+
+    // 3. Trigger RecompVault sync inline via ?wait=true
+    let sync_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/sync/recompvault?wait=true")
+                .method("POST")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sync_res.status(), StatusCode::OK);
+    let sync_json: serde_json::Value = serde_json::from_slice(
+        &sync_res.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(sync_json["status"], "completed");
+    assert_eq!(sync_json["games_fetched"], 2);
+    assert_eq!(sync_json["games_upserted"], 2);
+    assert_eq!(sync_json["total_games_in_db"], 4); // 2 Steam + 2 RecompVault
+    assert_eq!(fetch_calls.load(Ordering::SeqCst), 1);
+
+    // 4. Verify /api/games returns RecompVault entries + untouched Steam entries
+    let games_res = app
+        .clone()
+        .oneshot(Request::builder().uri("/api/games").method("GET").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let games: Vec<serde_json::Value> = serde_json::from_slice(
+        &games_res.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(games.len(), 4);
+
+    let ds3 = games.iter().find(|g| g["id"] == "374320").unwrap();
+    assert_eq!(ds3["source"], "steam");
+    assert_eq!(ds3["playtime_minutes"], 5400);
+
+    let mm = games.iter().find(|g| g["id"] == "recompvault:majoras-mask-recomp").unwrap();
+    assert_eq!(mm["source"], "recompvault");
+    assert_eq!(mm["platform"], "N64 Recomp");
+    assert!(mm["appid"].is_null());
+    assert_eq!(mm["playtime_minutes"], 420);
+    assert_eq!(mm["last_played"], 1735000000);
+    assert_eq!(mm["unlocked"], 8);
+    assert_eq!(mm["total"], 10);
+    assert_eq!(mm["pct"], 80);
+    assert_eq!(mm["platinum"], false);
+    assert_eq!(mm["cover_url"], "https://cdn.example.com/mm-cover.jpg");
+
+    let sonic = games.iter().find(|g| g["id"] == "recompvault:unleashed-recompiled").unwrap();
+    assert_eq!(sonic["source"], "recompvault");
+    assert_eq!(sonic["platform"], "Recomp");
+    assert!(sonic["appid"].is_null());
+    assert_eq!(sonic["platinum"], true);
+    assert!(sonic["cover_url"].is_null());
+
+    // 5. Repeat call hits cooldown and does NOT call mock server again
+    let cd_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/sync/recompvault")
+                .method("POST")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cd_res.status(), StatusCode::OK);
+    let cd_json: serde_json::Value = serde_json::from_slice(
+        &cd_res.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(cd_json["status"], "cooldown");
+    assert_eq!(fetch_calls.load(Ordering::SeqCst), 1);
+
+    // 6. force=true without admin auth -> 401
+    let force_unauth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/sync/recompvault?force=true")
+                .method("POST")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(force_unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // 7. Phase 2: force=true with admin auth & lower playtime/older last_played preserves monotonic high watermarks
+    second_phase.store(true, Ordering::SeqCst);
+    let force_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/sync/recompvault?force=true&wait=true")
+                .method("POST")
+                .header("X-Admin-Password", "admin-pass-123")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(force_res.status(), StatusCode::OK);
+    assert_eq!(fetch_calls.load(Ordering::SeqCst), 2);
+
+    let games_res2 = app
+        .clone()
+        .oneshot(Request::builder().uri("/api/games").method("GET").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let games2: Vec<serde_json::Value> = serde_json::from_slice(
+        &games_res2.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    let mm2 = games2.iter().find(|g| g["id"] == "recompvault:majoras-mask-recomp").unwrap();
+    assert_eq!(mm2["playtime_minutes"], 420);
+    assert_eq!(mm2["last_played"], 1735000000);
+    assert_eq!(mm2["cover_url"], "https://cdn.example.com/mm-cover.jpg");
+
+    // 8. Verify GET /api/settings reflects RecompVault telemetry
+    let get_settings_res = app
+        .oneshot(Request::builder().uri("/api/settings").method("GET").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let settings_json: serde_json::Value = serde_json::from_slice(
+        &get_settings_res.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(settings_json["recompvault"]["configured"], true);
+    assert_eq!(settings_json["recompvault"]["last_sync_status"], "ok");
+    assert!(settings_json["recompvault"]["last_sync_at"].as_u64().is_some());
+    assert!(settings_json["recompvault"]["last_sync_message"]
+        .as_str()
+        .unwrap()
+        .contains("Synced 2 RecompVault games"));
 }
 

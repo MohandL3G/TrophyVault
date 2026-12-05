@@ -189,6 +189,7 @@
           <div class="hud-filter-group" id="platformFilters" role="radiogroup" aria-label="Filter by Platform">
             <button class="hud-filter-btn active" data-platform="all">All</button>
             <button class="hud-filter-btn" data-platform="steam">Steam</button>
+            <button class="hud-filter-btn" data-platform="recomp">Recomp</button>
             <div class="hud-filter-divider"></div>
             <button class="hud-filter-btn hud-filter-100" id="filter100Btn" data-perfect="false" title="Filter 100% Completed Games Only">
               <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" class="gold-trophy-icon">
@@ -282,7 +283,7 @@
         <span class="hud-footer-divider">•</span>
         <span class="hud-footer-desc">Self-Hosted Achievements Passport & Embed Engine</span>
         <span class="hud-footer-divider">•</span>
-        <span class="hud-badge-version" id="appVersionBadge">v0.2.0</span>
+        <span class="hud-badge-version" id="appVersionBadge">v0.2.1</span>
       </div>
     </footer>
   </div>
@@ -587,30 +588,35 @@
           </div>
         </div>
 
-        <!-- Setting 3: CloudRedirect API Placeholder -->
+        <!-- Setting 3: RecompVault API -->
         <div class="hud-settings-section">
           <div class="hud-settings-section-head">
             <div>
-              <h3 class="hud-settings-section-title">3. CloudRedirect API <span class="hud-placeholder-tag">PLACEHOLDER</span></h3>
-              <p class="hud-settings-section-sub">Reserved endpoint for future CloudRedirect save/achievement sync integration.</p>
+              <h3 class="hud-settings-section-title">3. RecompVault API</h3>
+              <p class="hud-settings-section-sub">Sync tracked recomp/decomp games, playtime, sessions, and cover art from RecompVault.</p>
             </div>
-            <span class="hud-status-pill pill-muted" id="crStatusPill">STANDBY</span>
+            <span class="hud-status-pill pill-muted" id="rvStatusPill">NOT CONFIGURED</span>
           </div>
 
           <div class="hud-settings-grid">
             <div class="hud-form-group">
-              <label for="settingsCrUrl" class="hud-form-label">CLOUDREDIRECT API URL</label>
+              <label for="settingsRvUrl" class="hud-form-label">RECOMPVAULT API URL</label>
               <div class="hud-input-frame">
-                <input type="url" id="settingsCrUrl" class="hud-input-field" placeholder="https://cloudredirect.example.com" autocomplete="off">
+                <input type="url" id="settingsRvUrl" class="hud-input-field" placeholder="https://recompapi.mohandl3g.ly" autocomplete="off">
               </div>
             </div>
 
             <div class="hud-form-group">
-              <label for="settingsCrKey" class="hud-form-label">CLOUDREDIRECT API KEY</label>
+              <label for="settingsRvKey" class="hud-form-label">RECOMPVAULT API KEY</label>
               <div class="hud-input-frame">
-                <input type="password" id="settingsCrKey" class="hud-input-field" placeholder="Enter API key (leave blank to keep existing)" autocomplete="off">
+                <input type="password" id="settingsRvKey" class="hud-input-field" placeholder="Enter RecompVault API key (leave blank to keep existing)" autocomplete="off">
               </div>
             </div>
+          </div>
+
+          <div class="hud-settings-section-head" style="align-items: center;">
+            <p class="hud-form-help" id="rvSyncMetaText" style="margin: 0;">Last sync: Never</p>
+            <button type="button" class="hud-btn hud-btn-outline hud-btn-sm" id="settingsForceSyncRvBtn">Force Sync RecompVault</button>
           </div>
         </div>
 

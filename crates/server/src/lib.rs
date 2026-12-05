@@ -1,6 +1,7 @@
 pub mod badge;
 pub mod db;
 pub mod handlers;
+pub mod recompvault;
 pub mod state;
 pub mod steam;
 
@@ -64,6 +65,7 @@ pub fn create_app(state: SharedState, static_dir: PathBuf) -> Router {
         .route("/api/health", get(handlers::health_handler))
         .route("/api/sync", post(handlers::sync_handler))
         .route("/api/sync/steam", post(handlers::sync_steam_handler))
+        .route("/api/sync/recompvault", post(handlers::sync_recompvault_handler))
         .route(
             "/api/settings",
             get(handlers::get_settings_handler)

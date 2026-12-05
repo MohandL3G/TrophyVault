@@ -14,6 +14,7 @@ use trophyvault_core::storage::{DatabasePreferences, LibraryDatabase};
 pub const DEFAULT_STEAM_ID: &str = "76561198423209668";
 pub const DEFAULT_STEAM_SYNC_COOLDOWN_SECS: u64 = 300;
 pub const DEFAULT_STEAM_API_BASE_URL: &str = "https://api.steampowered.com";
+pub const DEFAULT_RECOMPVAULT_API_URL: &str = "https://recompapi.mohandl3g.ly";
 
 pub mod meta_keys {
     pub const PROFILE_USERNAME: &str = "profile_username";
@@ -21,6 +22,11 @@ pub mod meta_keys {
     pub const STEAM_API_KEY: &str = "steam_api_key";
     pub const STEAM_ID: &str = "steam_id";
     pub const STEAM_SYNC_COOLDOWN_SECS: &str = "steam_sync_cooldown_secs";
+    pub const RECOMPVAULT_API_URL: &str = "recompvault_api_url";
+    pub const RECOMPVAULT_API_KEY: &str = "recompvault_api_key";
+    pub const LAST_RECOMPVAULT_SYNC_AT: &str = "last_recompvault_sync_at";
+    pub const LAST_RECOMPVAULT_SYNC_STATUS: &str = "last_recompvault_sync_status";
+    pub const LAST_RECOMPVAULT_SYNC_MESSAGE: &str = "last_recompvault_sync_message";
     pub const CLOUDREDIRECT_API_URL: &str = "cloudredirect_api_url";
     pub const CLOUDREDIRECT_API_KEY: &str = "cloudredirect_api_key";
     pub const LAST_STEAM_SYNC_AT: &str = "last_steam_sync_at";
@@ -105,9 +111,9 @@ pub struct ServerConfig {
     pub steam_id: String,
     pub steam_sync_cooldown_secs: u64,
     pub steam_api_base_url: String,
-    // Setting 2: CloudRedirect API Placeholder
-    pub cloudredirect_api_url: Option<String>,
-    pub cloudredirect_api_key: Option<String>,
+    // Setting 2: RecompVault API
+    pub recompvault_api_url: Option<String>,
+    pub recompvault_api_key: Option<String>,
 }
 
 impl Default for ServerConfig {
@@ -125,8 +131,8 @@ impl Default for ServerConfig {
             steam_id: DEFAULT_STEAM_ID.to_string(),
             steam_sync_cooldown_secs: DEFAULT_STEAM_SYNC_COOLDOWN_SECS,
             steam_api_base_url: DEFAULT_STEAM_API_BASE_URL.to_string(),
-            cloudredirect_api_url: None,
-            cloudredirect_api_key: None,
+            recompvault_api_url: None,
+            recompvault_api_key: None,
         }
     }
 }
@@ -256,13 +262,13 @@ impl ServerConfig {
             steam_id: DEFAULT_STEAM_ID.to_string(),
             steam_sync_cooldown_secs: DEFAULT_STEAM_SYNC_COOLDOWN_SECS,
             steam_api_base_url,
-            cloudredirect_api_url: None,
-            cloudredirect_api_key: None,
+            recompvault_api_url: None,
+            recompvault_api_key: None,
         }
     }
 }
 
-/// Active runtime settings stored in SQLite `metadata` (Profile, Steam API, CloudRedirect API).
+/// Active runtime settings stored in SQLite `metadata` (Profile, Steam API, RecompVault API).
 #[derive(Debug, Clone)]
 pub struct RuntimeSettings {
     pub username: Option<String>,
@@ -271,8 +277,8 @@ pub struct RuntimeSettings {
     pub steam_id: String,
     pub steam_sync_cooldown_secs: u64,
     pub steam_api_base_url: String,
-    pub cloudredirect_api_url: Option<String>,
-    pub cloudredirect_api_key: Option<String>,
+    pub recompvault_api_url: Option<String>,
+    pub recompvault_api_key: Option<String>,
 }
 
 impl RuntimeSettings {
@@ -284,8 +290,8 @@ impl RuntimeSettings {
             steam_id: config.steam_id.clone(),
             steam_sync_cooldown_secs: config.steam_sync_cooldown_secs,
             steam_api_base_url: config.steam_api_base_url.clone(),
-            cloudredirect_api_url: config.cloudredirect_api_url.clone(),
-            cloudredirect_api_key: config.cloudredirect_api_key.clone(),
+            recompvault_api_url: config.recompvault_api_url.clone(),
+            recompvault_api_key: config.recompvault_api_key.clone(),
         }
     }
 }
@@ -307,6 +313,11 @@ pub struct AppState {
     pub steam_avatar_url: Option<String>,
     pub sync_in_progress: Arc<AtomicBool>,
     pub sync_lock: Arc<tokio::sync::Mutex<()>>,
+    pub last_recompvault_sync_at: Option<u64>,
+    pub last_recompvault_sync_status: Option<String>,
+    pub last_recompvault_sync_message: Option<String>,
+    pub recompvault_sync_in_progress: Arc<AtomicBool>,
+    pub recompvault_sync_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 pub type SharedState = Arc<RwLock<AppState>>;
@@ -344,8 +355,26 @@ impl AppState {
         let steam_sync_cooldown_secs = meta_non_empty(&meta, meta_keys::STEAM_SYNC_COOLDOWN_SECS)
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(DEFAULT_STEAM_SYNC_COOLDOWN_SECS);
-        let cloudredirect_api_url = meta_non_empty(&meta, meta_keys::CLOUDREDIRECT_API_URL);
-        let cloudredirect_api_key = meta_non_empty(&meta, meta_keys::CLOUDREDIRECT_API_KEY);
+        let raw_rv_url = meta_non_empty(&meta, meta_keys::RECOMPVAULT_API_URL);
+        let raw_rv_key = meta_non_empty(&meta, meta_keys::RECOMPVAULT_API_KEY);
+        let legacy_cr_url = meta_non_empty(&meta, meta_keys::CLOUDREDIRECT_API_URL);
+        let legacy_cr_key = meta_non_empty(&meta, meta_keys::CLOUDREDIRECT_API_KEY);
+        let recompvault_api_url = raw_rv_url.clone().or_else(|| legacy_cr_url.clone());
+        let recompvault_api_key = raw_rv_key.clone().or_else(|| legacy_cr_key.clone());
+
+        if (raw_rv_url.is_none() && legacy_cr_url.is_some())
+            || (raw_rv_key.is_none() && legacy_cr_key.is_some())
+        {
+            let _ = apply_metadata_batch(
+                &mut conn,
+                &[
+                    (meta_keys::RECOMPVAULT_API_URL, recompvault_api_url.as_deref()),
+                    (meta_keys::RECOMPVAULT_API_KEY, recompvault_api_key.as_deref()),
+                    (meta_keys::CLOUDREDIRECT_API_URL, None),
+                    (meta_keys::CLOUDREDIRECT_API_KEY, None),
+                ],
+            );
+        }
 
         let last_steam_sync_at = meta
             .get(meta_keys::LAST_STEAM_SYNC_AT)
@@ -354,6 +383,12 @@ impl AppState {
         let last_steam_sync_message = meta.get(meta_keys::LAST_STEAM_SYNC_MESSAGE).cloned();
         let steam_persona_name = meta.get(meta_keys::STEAM_PERSONA_NAME).cloned();
         let steam_avatar_url = meta.get(meta_keys::STEAM_AVATAR_URL).cloned();
+
+        let last_recompvault_sync_at = meta
+            .get(meta_keys::LAST_RECOMPVAULT_SYNC_AT)
+            .and_then(|v| v.parse::<u64>().ok());
+        let last_recompvault_sync_status = meta.get(meta_keys::LAST_RECOMPVAULT_SYNC_STATUS).cloned();
+        let last_recompvault_sync_message = meta.get(meta_keys::LAST_RECOMPVAULT_SYNC_MESSAGE).cloned();
 
         let (update_tx, _) = tokio::sync::broadcast::channel(100);
 
@@ -373,8 +408,8 @@ impl AppState {
                 steam_id,
                 steam_sync_cooldown_secs,
                 steam_api_base_url: config.steam_api_base_url.clone(),
-                cloudredirect_api_url,
-                cloudredirect_api_key,
+                recompvault_api_url,
+                recompvault_api_key,
             },
             last_steam_sync_at,
             last_steam_sync_status,
@@ -383,6 +418,11 @@ impl AppState {
             steam_avatar_url,
             sync_in_progress: Arc::new(AtomicBool::new(false)),
             sync_lock: Arc::new(tokio::sync::Mutex::new(())),
+            last_recompvault_sync_at,
+            last_recompvault_sync_status,
+            last_recompvault_sync_message,
+            recompvault_sync_in_progress: Arc::new(AtomicBool::new(false)),
+            recompvault_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -410,6 +450,11 @@ impl AppState {
             steam_avatar_url: None,
             sync_in_progress: Arc::new(AtomicBool::new(false)),
             sync_lock: Arc::new(tokio::sync::Mutex::new(())),
+            last_recompvault_sync_at: None,
+            last_recompvault_sync_status: None,
+            last_recompvault_sync_message: None,
+            recompvault_sync_in_progress: Arc::new(AtomicBool::new(false)),
+            recompvault_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -455,6 +500,34 @@ impl AppState {
         }
     }
 
+    /// Returns true when both RecompVault API URL and API key are configured.
+    pub fn is_recompvault_configured(&self) -> bool {
+        let has_url = self
+            .settings
+            .recompvault_api_url
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        let has_key = self
+            .settings
+            .recompvault_api_key
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        has_url && has_key
+    }
+
+    /// Returns remaining RecompVault sync cooldown seconds (0 if sync is allowed now).
+    pub fn recompvault_cooldown_remaining_secs(&self, now: u64) -> u64 {
+        match self.last_recompvault_sync_at {
+            Some(last) => {
+                let elapsed = now.saturating_sub(last);
+                self.settings.steam_sync_cooldown_secs.saturating_sub(elapsed)
+            }
+            None => 0,
+        }
+    }
+
     /// Persists the current Website Settings values into the SQLite `metadata` table.
     pub fn persist_settings_to_db(&self) -> Result<(), std::io::Error> {
         let mut conn = self
@@ -471,12 +544,38 @@ impl AppState {
                 (meta_keys::STEAM_ID, Some(self.settings.steam_id.as_str())),
                 (meta_keys::STEAM_SYNC_COOLDOWN_SECS, Some(cooldown_str.as_str())),
                 (
-                    meta_keys::CLOUDREDIRECT_API_URL,
-                    self.settings.cloudredirect_api_url.as_deref(),
+                    meta_keys::RECOMPVAULT_API_URL,
+                    self.settings.recompvault_api_url.as_deref(),
                 ),
                 (
-                    meta_keys::CLOUDREDIRECT_API_KEY,
-                    self.settings.cloudredirect_api_key.as_deref(),
+                    meta_keys::RECOMPVAULT_API_KEY,
+                    self.settings.recompvault_api_key.as_deref(),
+                ),
+                (meta_keys::CLOUDREDIRECT_API_URL, None),
+                (meta_keys::CLOUDREDIRECT_API_KEY, None),
+            ],
+        )
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
+    }
+
+    /// Persists RecompVault sync telemetry into SQLite `metadata` table.
+    pub fn persist_recompvault_sync_metadata(&self) -> Result<(), std::io::Error> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+        let sync_at_str = self.last_recompvault_sync_at.map(|v| v.to_string());
+        apply_metadata_batch(
+            &mut conn,
+            &[
+                (meta_keys::LAST_RECOMPVAULT_SYNC_AT, sync_at_str.as_deref()),
+                (
+                    meta_keys::LAST_RECOMPVAULT_SYNC_STATUS,
+                    self.last_recompvault_sync_status.as_deref(),
+                ),
+                (
+                    meta_keys::LAST_RECOMPVAULT_SYNC_MESSAGE,
+                    self.last_recompvault_sync_message.as_deref(),
                 ),
             ],
         )

@@ -151,6 +151,26 @@ export class TrophyVaultApi {
     }
     return data;
   }
+
+  /**
+   * Trigger non-blocking RecompVault API sync
+   */
+  async syncRecompVault({ force = false, password = '' } = {}) {
+    const headers = { 'Accept': 'application/json' };
+    if (force && password) {
+      headers['X-Admin-Password'] = password;
+    }
+    const query = force ? '?force=true' : '';
+    const res = await fetch(`${this.baseUrl}/api/sync/recompvault${query}`, {
+      method: 'POST',
+      headers
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.message || `RecompVault sync failed (HTTP ${res.status})`);
+    }
+    return data;
+  }
 }
 
 /**
@@ -185,8 +205,22 @@ export function cleanGameTitle(name = '') {
 /**
  * Normalize platform name for consistent display and filtering
  */
-export function normalizePlatform(platform = '') {
-  const p = platform.toLowerCase();
+export function normalizePlatform(platform = '', source = '') {
+  const p = (platform || '').toLowerCase();
+  const s = (source || '').toLowerCase();
+  if (
+    s === 'recompvault' ||
+    p.includes('recomp') ||
+    p.includes('decomp') ||
+    p.includes('wii u') ||
+    p.includes('wiiu') ||
+    p.includes('n64') ||
+    p.includes('ps4') ||
+    p.includes('gamecube') ||
+    p.includes('xbox 360')
+  ) {
+    return 'Recomp';
+  }
   if (p.includes('steam') || p.includes('luatools') || p.includes('stplug')) return 'Steam';
   return platform || 'Steam';
 }

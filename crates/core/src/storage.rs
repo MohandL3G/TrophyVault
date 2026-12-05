@@ -160,8 +160,10 @@ pub struct SavedGameEntry {
     #[serde(default)]
     pub playtime_minutes: u32,
     pub last_played: Option<u64>,
-    pub source: String, // "manual", "steam", "luatools", "legacy"
+    pub source: String, // "manual", "steam", "luatools", "legacy", "recompvault"
     pub last_scanned: u64,
+    #[serde(default)]
+    pub cover_url: Option<String>,
     #[serde(default)]
     pub trophies: Vec<SavedTrophy>,
 }
@@ -503,6 +505,7 @@ fn seed_from_legacy_achievements(db: &mut LibraryDatabase) {
                                     last_played: None,
                                     source: "steam".to_string(),
                                     last_scanned: entry.updated.unwrap_or_else(current_timestamp),
+                                    cover_url: None,
                                     trophies: Vec::new(),
                                 },
                             );
@@ -626,6 +629,7 @@ pub fn sync_library(db: &mut LibraryDatabase) -> SyncReport {
                         last_played: None,
                         source: "steam".to_string(),
                         last_scanned: 0,
+                        cover_url: None,
                         trophies: Vec::new(),
                     },
                 );
@@ -674,6 +678,7 @@ pub fn sync_library(db: &mut LibraryDatabase) -> SyncReport {
                             last_played: last_played.or(old_entry.last_played),
                             source: "shortcut".to_string(),
                             last_scanned: now,
+                            cover_url: old_entry.cover_url,
                             trophies: old_entry.trophies,
                         },
                     );
@@ -711,6 +716,7 @@ pub fn sync_library(db: &mut LibraryDatabase) -> SyncReport {
                         last_played,
                         source: "shortcut".to_string(),
                         last_scanned: now,
+                        cover_url: None,
                         trophies: Vec::new(),
                     },
                 );
@@ -785,6 +791,7 @@ pub fn database_to_achievements_data(db: &LibraryDatabase) -> AchievementsData {
             }
 
             let is_decomp_or_port = entry.source == "manual"
+                || entry.source == "recompvault"
                 || entry.platform.to_lowercase().contains("port")
                 || entry.platform.to_lowercase().contains("recomp")
                 || entry.platform.to_lowercase().contains("decomp");
@@ -1036,6 +1043,8 @@ impl LibraryDatabase {
             #[serde(default)]
             last_scanned: Option<u64>,
             #[serde(default)]
+            cover_url: Option<String>,
+            #[serde(default)]
             trophies: Option<Vec<SavedTrophy>>,
         }
 
@@ -1086,6 +1095,7 @@ impl LibraryDatabase {
                         last_played: item.last_played,
                         source: src,
                         last_scanned: scanned,
+                        cover_url: item.cover_url,
                         trophies,
                     },
                 );

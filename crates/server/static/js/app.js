@@ -68,7 +68,8 @@ class TrophyVaultApp {
     this.autoRefreshInterval = null;
     this.syncPollTimer = null;
     this.steamSyncActive = false;
-    this.recompVaultSyncActive = false;
+    this.recompLauncherSyncActive = false;
+    this.cloudRedirectSyncActive = false;
     this.settingsCache = null;
 
     // Cache DOM Elements
@@ -84,7 +85,7 @@ class TrophyVaultApp {
       openSettingsModalBtn: document.getElementById('openSettingsModalBtn'),
       openShareModalBtn: document.getElementById('openShareModalBtn'),
 
-      // Hero Stats
+      // Hero Stats & Profile Links
       ovrScoreVal: document.getElementById('ovrScoreVal'),
       ovrTierVal: document.getElementById('ovrTierVal'),
       statTotalGames: document.getElementById('statTotalGames'),
@@ -92,6 +93,9 @@ class TrophyVaultApp {
       statCompletionRate: document.getElementById('statCompletionRate'),
       statCompletionFill: document.getElementById('statCompletionFill'),
       statPlaytime: document.getElementById('statPlaytime'),
+      profileLinkSteam: document.getElementById('profileLinkSteam'),
+      profileLinkCompletionist: document.getElementById('profileLinkCompletionist'),
+      profileLinkRecomp: document.getElementById('profileLinkRecomp'),
 
       // Library Controls & Filters
       libraryCountBadge: document.getElementById('libraryCountBadge'),
@@ -118,6 +122,9 @@ class TrophyVaultApp {
       settingsForceSyncBtn: document.getElementById('settingsForceSyncBtn'),
       settingsUsername: document.getElementById('settingsUsername'),
       settingsSlogan: document.getElementById('settingsSlogan'),
+      settingsSteamProfileUrl: document.getElementById('settingsSteamProfileUrl'),
+      settingsCompletionistUrl: document.getElementById('settingsCompletionistUrl'),
+      settingsRecompLauncherUrl: document.getElementById('settingsRecompLauncherUrl'),
       avatarDropZone: document.getElementById('avatarDropZone'),
       avatarCanvas: document.getElementById('avatarCanvas'),
       avatarDropHint: document.getElementById('avatarDropHint'),
@@ -126,15 +133,22 @@ class TrophyVaultApp {
       avatarDeleteBtn: document.getElementById('avatarDeleteBtn'),
       avatarSaveBtn: document.getElementById('avatarSaveBtn'),
       steamKeyStatusPill: document.getElementById('steamKeyStatusPill'),
-      rvStatusPill: document.getElementById('rvStatusPill'),
+      rlStatusPill: document.getElementById('rlStatusPill'),
+      crStatusPill: document.getElementById('crStatusPill'),
       settingsSteamId: document.getElementById('settingsSteamId'),
       settingsCooldownSecs: document.getElementById('settingsCooldownSecs'),
       settingsSteamApiKey: document.getElementById('settingsSteamApiKey'),
       steamSyncMetaText: document.getElementById('steamSyncMetaText'),
-      settingsRvUrl: document.getElementById('settingsRvUrl'),
-      settingsRvKey: document.getElementById('settingsRvKey'),
-      rvSyncMetaText: document.getElementById('rvSyncMetaText'),
-      settingsForceSyncRvBtn: document.getElementById('settingsForceSyncRvBtn'),
+      settingsRlUsername: document.getElementById('settingsRlUsername'),
+      rlSyncMetaText: document.getElementById('rlSyncMetaText'),
+      settingsForceSyncRlBtn: document.getElementById('settingsForceSyncRlBtn'),
+      settingsCrEndpoint: document.getElementById('settingsCrEndpoint'),
+      settingsCrBucket: document.getElementById('settingsCrBucket'),
+      settingsCrAccountId: document.getElementById('settingsCrAccountId'),
+      settingsCrAccessKey: document.getElementById('settingsCrAccessKey'),
+      settingsCrSecretKey: document.getElementById('settingsCrSecretKey'),
+      crSyncMetaText: document.getElementById('crSyncMetaText'),
+      settingsForceSyncCrBtn: document.getElementById('settingsForceSyncCrBtn'),
       settingsAdminPassword: document.getElementById('settingsAdminPassword'),
 
       // Game Modal
@@ -192,7 +206,8 @@ class TrophyVaultApp {
     this.updateShareEmbedConfig();
     this.refreshSettingsStatus();
     this.triggerSteamAutoSync({ auto: true });
-    this.triggerRecompVaultAutoSync({ auto: true });
+    this.triggerRecompLauncherAutoSync({ auto: true });
+    this.triggerCloudRedirectAutoSync({ auto: true });
   }
 
   /**
@@ -292,7 +307,8 @@ class TrophyVaultApp {
     this.dom.settingsCancelBtn?.addEventListener('click', () => this.closeModal(this.dom.settingsModal));
     this.dom.settingsSaveBtn?.addEventListener('click', () => this.saveSettings());
     this.dom.settingsForceSyncBtn?.addEventListener('click', () => this.forceSyncFromSettingsModal());
-    this.dom.settingsForceSyncRvBtn?.addEventListener('click', () => this.forceSyncRecompVaultFromSettingsModal());
+    this.dom.settingsForceSyncRlBtn?.addEventListener('click', () => this.forceSyncRecompLauncherFromSettingsModal());
+    this.dom.settingsForceSyncCrBtn?.addEventListener('click', () => this.forceSyncCloudRedirectFromSettingsModal());
 
     // Real-time search
     this.dom.searchInput?.addEventListener('input', (e) => {
@@ -497,9 +513,13 @@ class TrophyVaultApp {
           this.setSteamSyncUiState(false);
           this.showToast('Steam library synced!', 'Dashboard refreshed with latest data.');
         }
-        if (this.recompVaultSyncActive) {
-          this.recompVaultSyncActive = false;
-          this.showToast('RecompVault library synced!', 'Dashboard refreshed with latest data.');
+        if (this.recompLauncherSyncActive) {
+          this.recompLauncherSyncActive = false;
+          this.showToast('RecompLauncher profile synced!', 'Dashboard refreshed with latest data.');
+        }
+        if (this.cloudRedirectSyncActive) {
+          this.cloudRedirectSyncActive = false;
+          this.showToast('CloudRedirect S3 synced!', 'Dashboard refreshed with latest data.');
         }
       });
 
@@ -511,9 +531,13 @@ class TrophyVaultApp {
             this.setSteamSyncUiState(false);
             this.showToast('Steam library synced!', 'Dashboard refreshed with latest data.');
           }
-          if (this.recompVaultSyncActive) {
-            this.recompVaultSyncActive = false;
-            this.showToast('RecompVault library synced!', 'Dashboard refreshed with latest data.');
+          if (this.recompLauncherSyncActive) {
+            this.recompLauncherSyncActive = false;
+            this.showToast('RecompLauncher profile synced!', 'Dashboard refreshed with latest data.');
+          }
+          if (this.cloudRedirectSyncActive) {
+            this.cloudRedirectSyncActive = false;
+            this.showToast('CloudRedirect S3 synced!', 'Dashboard refreshed with latest data.');
           }
         }
       });
@@ -560,7 +584,7 @@ class TrophyVaultApp {
       ]);
 
       if (this.dom.appVersionBadge) {
-        const rawVer = health?.version ? String(health.version).trim() : '0.2.1';
+        const rawVer = health?.version ? String(health.version).trim() : '0.3.0';
         this.dom.appVersionBadge.textContent = rawVer.startsWith('v') ? rawVer : `v${rawVer}`;
       }
 
@@ -661,6 +685,11 @@ class TrophyVaultApp {
     if (this.dom.statCompletionRate) this.dom.statCompletionRate.textContent = `${completionRate.toFixed(1)}%`;
     if (this.dom.statCompletionFill) this.dom.statCompletionFill.style.width = `${Math.min(100, Math.max(0, completionRate))}%`;
     if (this.dom.statPlaytime) this.dom.statPlaytime.textContent = formatPlaytime(playtimeMinutes);
+
+    const links = stats.links || {};
+    if (this.dom.profileLinkSteam && links.steam_url) this.dom.profileLinkSteam.href = links.steam_url;
+    if (this.dom.profileLinkCompletionist && links.completionist_url) this.dom.profileLinkCompletionist.href = links.completionist_url;
+    if (this.dom.profileLinkRecomp && links.recomplauncher_url) this.dom.profileLinkRecomp.href = links.recomplauncher_url;
   }
 
   /**
@@ -972,8 +1001,8 @@ class TrophyVaultApp {
     if (this.dom.modalGameAppid) {
       if (game.appid) {
         this.dom.modalGameAppid.textContent = `AppID: ${game.appid}`;
-      } else if (game.source === 'recompvault' && game.id) {
-        this.dom.modalGameAppid.textContent = `RecompVault: ${String(game.id).replace(/^recompvault:/, '')}`;
+      } else if (game.source === 'recomplauncher' && game.id) {
+        this.dom.modalGameAppid.textContent = `RecompLauncher: ${String(game.id).replace(/^recomp:/, '')}`;
       } else {
         this.dom.modalGameAppid.textContent = 'AppID: N/A';
       }
@@ -1505,8 +1534,12 @@ class TrophyVaultApp {
       this.setSteamSyncUiState(false);
     }
 
-    if (settings.recompvault?.sync_in_progress) {
-      this.recompVaultSyncActive = true;
+    if (settings.recomplauncher?.sync_in_progress) {
+      this.recompLauncherSyncActive = true;
+      this.startSyncPolling();
+    }
+    if (settings.cloudredirect?.sync_in_progress) {
+      this.cloudRedirectSyncActive = true;
       this.startSyncPolling();
     }
     return settings;
@@ -1527,7 +1560,7 @@ class TrophyVaultApp {
   }
 
   /**
-   * Poll settings status while a background Steam or RecompVault sync is active (SSE backup)
+   * Poll settings status while a background sync is active (SSE backup)
    */
   startSyncPolling() {
     if (this.syncPollTimer) return;
@@ -1538,7 +1571,8 @@ class TrophyVaultApp {
       if (settings) {
         this.settingsCache = settings;
         const steamBusy = Boolean(settings.steam?.sync_in_progress);
-        const rvBusy = Boolean(settings.recompvault?.sync_in_progress);
+        const rlBusy = Boolean(settings.recomplauncher?.sync_in_progress);
+        const crBusy = Boolean(settings.cloudredirect?.sync_in_progress);
 
         if (!steamBusy && this.steamSyncActive) {
           this.setSteamSyncUiState(false);
@@ -1550,17 +1584,27 @@ class TrophyVaultApp {
           }
         }
 
-        if (!rvBusy && this.recompVaultSyncActive) {
-          this.recompVaultSyncActive = false;
+        if (!rlBusy && this.recompLauncherSyncActive) {
+          this.recompLauncherSyncActive = false;
           await this.loadData({ silent: true });
-          if (settings.recompvault?.last_sync_status === 'ok') {
-            this.showToast('RecompVault library synced!', settings.recompvault?.last_sync_message || '');
-          } else if (settings.recompvault?.last_sync_status === 'error') {
-            this.showToast('RecompVault sync failed', settings.recompvault?.last_sync_message || 'Check Settings');
+          if (settings.recomplauncher?.last_sync_status === 'ok') {
+            this.showToast('RecompLauncher synced!', settings.recomplauncher?.last_sync_message || '');
+          } else if (settings.recomplauncher?.last_sync_status === 'error') {
+            this.showToast('RecompLauncher sync failed', settings.recomplauncher?.last_sync_message || 'Check Settings');
           }
         }
 
-        if (!steamBusy && !rvBusy) {
+        if (!crBusy && this.cloudRedirectSyncActive) {
+          this.cloudRedirectSyncActive = false;
+          await this.loadData({ silent: true });
+          if (settings.cloudredirect?.last_sync_status === 'ok') {
+            this.showToast('CloudRedirect S3 synced!', settings.cloudredirect?.last_sync_message || '');
+          } else if (settings.cloudredirect?.last_sync_status === 'error') {
+            this.showToast('CloudRedirect sync failed', settings.cloudredirect?.last_sync_message || 'Check Settings');
+          }
+        }
+
+        if (!steamBusy && !rlBusy && !crBusy) {
           clearInterval(this.syncPollTimer);
           this.syncPollTimer = null;
           return;
@@ -1570,35 +1614,64 @@ class TrophyVaultApp {
         clearInterval(this.syncPollTimer);
         this.syncPollTimer = null;
         this.setSteamSyncUiState(false);
-        this.recompVaultSyncActive = false;
+        this.recompLauncherSyncActive = false;
+        this.cloudRedirectSyncActive = false;
       }
     }, 3000);
   }
 
   /**
-   * Trigger non-blocking RecompVault sync on dashboard open or manual click
+   * Trigger non-blocking RecompLauncher sync on dashboard open or manual click
    */
-  async triggerRecompVaultAutoSync({ auto = true, force = false, password = '' } = {}) {
+  async triggerRecompLauncherAutoSync({ auto = true, force = false, password = '' } = {}) {
     try {
-      const res = await this.api.syncRecompVault({ force, password });
+      const res = await this.api.syncRecompLauncher({ force, password });
       if (res.status === 'started' || res.status === 'in_progress') {
-        this.recompVaultSyncActive = true;
+        this.recompLauncherSyncActive = true;
         this.startSyncPolling();
         if (!auto) {
-          this.showToast('RecompVault sync started', 'Fetching tracked recomp games in background...');
+          this.showToast('RecompLauncher sync started', 'Fetching tracked recomp games & trophies...');
         }
       } else if (res.status === 'cooldown' && !auto) {
         const secs = res.cooldown_remaining_secs || 0;
         const mins = Math.floor(secs / 60);
         const rem = secs % 60;
         const waitText = mins > 0 ? `${mins}m ${rem}s` : `${rem}s`;
-        this.showToast('RecompVault sync on cooldown', `Next auto-sync in ${waitText} (use Settings for Force Sync).`);
+        this.showToast('RecompLauncher sync on cooldown', `Next auto-sync in ${waitText} (use Settings for Force Sync).`);
       } else if (res.status === 'not_configured' && !auto) {
-        this.showToast('RecompVault API not configured', 'Enter RecompVault URL and API key in Settings.');
+        this.showToast('RecompLauncher not configured', 'Enter your RecompLauncher username in Settings.');
       }
     } catch (err) {
       if (!auto) {
-        this.showToast('RecompVault sync failed', err.message || 'Unknown error');
+        this.showToast('RecompLauncher sync failed', err.message || 'Unknown error');
+      }
+    }
+  }
+
+  /**
+   * Trigger non-blocking CloudRedirect RustFS S3 sync on dashboard open or manual click
+   */
+  async triggerCloudRedirectAutoSync({ auto = true, force = false, password = '' } = {}) {
+    try {
+      const res = await this.api.syncCloudRedirect({ force, password });
+      if (res.status === 'started' || res.status === 'in_progress') {
+        this.cloudRedirectSyncActive = true;
+        this.startSyncPolling();
+        if (!auto) {
+          this.showToast('CloudRedirect sync started', 'Reading RustFS S3 stats & unlocking achievements...');
+        }
+      } else if (res.status === 'cooldown' && !auto) {
+        const secs = res.cooldown_remaining_secs || 0;
+        const mins = Math.floor(secs / 60);
+        const rem = secs % 60;
+        const waitText = mins > 0 ? `${mins}m ${rem}s` : `${rem}s`;
+        this.showToast('CloudRedirect sync on cooldown', `Next auto-sync in ${waitText} (use Settings for Force Sync).`);
+      } else if (res.status === 'not_configured' && !auto) {
+        this.showToast('CloudRedirect S3 not configured', 'Configure RustFS S3 endpoint, bucket, account ID, and keys in Settings.');
+      }
+    } catch (err) {
+      if (!auto) {
+        this.showToast('CloudRedirect sync failed', err.message || 'Unknown error');
       }
     }
   }
@@ -1642,13 +1715,23 @@ class TrophyVaultApp {
     if (settings) {
       const profile = settings.profile || {};
       const steam = settings.steam || {};
-      const rv = settings.recompvault || {};
+      const rl = settings.recomplauncher || {};
+      const cr = settings.cloudredirect || {};
 
       if (this.dom.settingsUsername) {
         this.dom.settingsUsername.value = profile.username ?? this.stats?.username ?? 'MohandL3G';
       }
       if (this.dom.settingsSlogan) {
         this.dom.settingsSlogan.value = profile.slogan ?? this.stats?.slogan ?? '';
+      }
+      if (this.dom.settingsSteamProfileUrl) {
+        this.dom.settingsSteamProfileUrl.value = profile.steam_profile_url || '';
+      }
+      if (this.dom.settingsCompletionistUrl) {
+        this.dom.settingsCompletionistUrl.value = profile.completionist_profile_url || '';
+      }
+      if (this.dom.settingsRecompLauncherUrl) {
+        this.dom.settingsRecompLauncherUrl.value = profile.recomplauncher_profile_url || '';
       }
 
       if (this.dom.settingsSteamId) this.dom.settingsSteamId.value = steam.steam_id || '76561198423209668';
@@ -1672,24 +1755,42 @@ class TrophyVaultApp {
         this.dom.steamSyncMetaText.textContent = `Last sync: ${lastAt}${msg}`;
       }
 
-      if (this.dom.settingsRvUrl) this.dom.settingsRvUrl.value = rv.api_url || '';
+      if (this.dom.settingsRlUsername) {
+        this.dom.settingsRlUsername.value = rl.username || '';
+      }
+      if (this.dom.rlStatusPill) {
+        this.dom.rlStatusPill.textContent = rl.configured ? 'CONFIGURED' : 'NOT CONFIGURED';
+        this.dom.rlStatusPill.className = `hud-status-pill ${rl.configured ? 'pill-ok' : 'pill-warn'}`;
+      }
+      if (this.dom.rlSyncMetaText) {
+        const lastAt = rl.last_sync_at ? formatTrophyUnlockTime(rl.last_sync_at) : 'Never';
+        const msg = rl.last_sync_message ? ` • ${rl.last_sync_message}` : '';
+        this.dom.rlSyncMetaText.textContent = `Last sync: ${lastAt}${msg}`;
+      }
 
-      if (this.dom.settingsRvKey) {
-        this.dom.settingsRvKey.value = '';
-        this.dom.settingsRvKey.placeholder = rv.api_key_configured
+      if (this.dom.settingsCrEndpoint) this.dom.settingsCrEndpoint.value = cr.endpoint || '';
+      if (this.dom.settingsCrBucket) this.dom.settingsCrBucket.value = cr.bucket || '';
+      if (this.dom.settingsCrAccountId) this.dom.settingsCrAccountId.value = cr.account_id || '';
+      if (this.dom.settingsCrAccessKey) {
+        this.dom.settingsCrAccessKey.value = '';
+        this.dom.settingsCrAccessKey.placeholder = cr.access_key_configured
           ? 'Configured (leave blank to keep existing key)'
-          : 'Enter RecompVault API key';
+          : 'Enter S3 access key';
       }
-
-      if (this.dom.rvStatusPill) {
-        this.dom.rvStatusPill.textContent = rv.configured ? 'CONFIGURED' : 'NOT CONFIGURED';
-        this.dom.rvStatusPill.className = `hud-status-pill ${rv.configured ? 'pill-ok' : 'pill-warn'}`;
+      if (this.dom.settingsCrSecretKey) {
+        this.dom.settingsCrSecretKey.value = '';
+        this.dom.settingsCrSecretKey.placeholder = cr.secret_key_configured
+          ? 'Configured (leave blank to keep existing secret)'
+          : 'Enter S3 secret key';
       }
-
-      if (this.dom.rvSyncMetaText) {
-        const lastAt = rv.last_sync_at ? formatTrophyUnlockTime(rv.last_sync_at) : 'Never';
-        const msg = rv.last_sync_message ? ` • ${rv.last_sync_message}` : '';
-        this.dom.rvSyncMetaText.textContent = `Last sync: ${lastAt}${msg}`;
+      if (this.dom.crStatusPill) {
+        this.dom.crStatusPill.textContent = cr.configured ? 'CONFIGURED' : 'NOT CONFIGURED';
+        this.dom.crStatusPill.className = `hud-status-pill ${cr.configured ? 'pill-ok' : 'pill-warn'}`;
+      }
+      if (this.dom.crSyncMetaText) {
+        const lastAt = cr.last_sync_at ? formatTrophyUnlockTime(cr.last_sync_at) : 'Never';
+        const msg = cr.last_sync_message ? ` • ${cr.last_sync_message}` : '';
+        this.dom.crSyncMetaText.textContent = `Last sync: ${lastAt}${msg}`;
       }
     } else {
       if (this.dom.settingsUsername) {
@@ -1709,7 +1810,7 @@ class TrophyVaultApp {
   }
 
   /**
-   * Save Website Settings (Profile, Avatar if newly cropped, Steam API, RecompVault API)
+   * Save Website Settings (Profile, Links, Avatar, Steam, RecompLauncher, CloudRedirect S3)
    */
   async saveSettings() {
     const password = this.dom.settingsAdminPassword?.value.trim();
@@ -1725,16 +1826,25 @@ class TrophyVaultApp {
     const payload = {
       username,
       slogan,
+      steam_profile_url: this.dom.settingsSteamProfileUrl?.value.trim() ?? '',
+      completionist_profile_url: this.dom.settingsCompletionistUrl?.value.trim() ?? '',
+      recomplauncher_profile_url: this.dom.settingsRecompLauncherUrl?.value.trim() ?? '',
       steam_id: this.dom.settingsSteamId?.value.trim() || '76561198423209668',
       steam_sync_cooldown_secs: Number(this.dom.settingsCooldownSecs?.value ?? 300),
-      recompvault_api_url: this.dom.settingsRvUrl?.value.trim() || '',
+      recomplauncher_username: this.dom.settingsRlUsername?.value.trim() ?? '',
+      cloudredirect_s3_endpoint: this.dom.settingsCrEndpoint?.value.trim() ?? '',
+      cloudredirect_s3_bucket: this.dom.settingsCrBucket?.value.trim() ?? '',
+      cloudredirect_account_id: this.dom.settingsCrAccountId?.value.trim() ?? '',
     };
 
     const steamKey = this.dom.settingsSteamApiKey?.value.trim();
     if (steamKey) payload.steam_api_key = steamKey;
 
-    const rvKey = this.dom.settingsRvKey?.value.trim();
-    if (rvKey) payload.recompvault_api_key = rvKey;
+    const crAccessKey = this.dom.settingsCrAccessKey?.value.trim();
+    if (crAccessKey) payload.cloudredirect_s3_access_key = crAccessKey;
+
+    const crSecretKey = this.dom.settingsCrSecretKey?.value.trim();
+    if (crSecretKey) payload.cloudredirect_s3_secret_key = crSecretKey;
 
     const btn = this.dom.settingsSaveBtn;
     if (btn) {
@@ -1765,8 +1875,13 @@ class TrophyVaultApp {
       if (this.stats) {
         this.stats.username = savedUsername;
         this.stats.slogan = savedSlogan;
+        this.stats.links = {
+          steam_url: updated?.profile?.steam_profile_url || '',
+          completionist_url: updated?.profile?.completionist_profile_url || '',
+          recomplauncher_url: updated?.profile?.recomplauncher_profile_url || '',
+        };
       }
-      this.updatePersonaHeader(savedUsername, savedSlogan);
+      this.renderHeaderAndHero();
 
       this.showToast('Settings saved', 'Configuration persisted to SQLite.');
       this.closeModal(this.dom.settingsModal);
@@ -1797,18 +1912,33 @@ class TrophyVaultApp {
   }
 
   /**
-   * Force immediate RecompVault sync from Settings Modal
+   * Force immediate RecompLauncher sync from Settings Modal
    */
-  async forceSyncRecompVaultFromSettingsModal() {
+  async forceSyncRecompLauncherFromSettingsModal() {
     const password = this.dom.settingsAdminPassword?.value.trim();
     if (!password) {
-      this.showToast('Admin Password required', 'Enter Admin Password to force sync RecompVault.');
+      this.showToast('Admin Password required', 'Enter Admin Password to force sync RecompLauncher.');
       this.dom.settingsAdminPassword?.focus();
       return;
     }
     sessionStorage.setItem('trophyvault_admin_pass', password);
     this.closeModal(this.dom.settingsModal);
-    await this.triggerRecompVaultAutoSync({ auto: false, force: true, password });
+    await this.triggerRecompLauncherAutoSync({ auto: false, force: true, password });
+  }
+
+  /**
+   * Force immediate CloudRedirect RustFS S3 sync from Settings Modal
+   */
+  async forceSyncCloudRedirectFromSettingsModal() {
+    const password = this.dom.settingsAdminPassword?.value.trim();
+    if (!password) {
+      this.showToast('Admin Password required', 'Enter Admin Password to force sync CloudRedirect.');
+      this.dom.settingsAdminPassword?.focus();
+      return;
+    }
+    sessionStorage.setItem('trophyvault_admin_pass', password);
+    this.closeModal(this.dom.settingsModal);
+    await this.triggerCloudRedirectAutoSync({ auto: false, force: true, password });
   }
 
   /**

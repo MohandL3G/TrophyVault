@@ -164,6 +164,30 @@
         </div>
       </section>
 
+      <!-- External Gaming Profile Hub Links -->
+      <nav class="hud-profile-links-bar" id="profileLinksBar" aria-label="External Gaming Profiles">
+        <a href="https://steamcommunity.com/profiles/76561198423209668" target="_blank" rel="noopener noreferrer" class="hud-profile-link-pill link-steam" id="profileLinkSteam">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2Z"/>
+            <circle cx="14.5" cy="9.5" r="2.5"/>
+            <path d="M9 15.5l3-3"/>
+          </svg>
+          <span>Steam Profile</span>
+        </a>
+        <a href="https://completionist.me/steam/profile/76561198423209668" target="_blank" rel="noopener noreferrer" class="hud-profile-link-pill link-completionist" id="profileLinkCompletionist">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6M18 9h1.5a2.5 2.5 0 0 0 0-5H18M4 22h16M18 4H6v6c0 3.31 2.69 6 6 6s6-2.69 6-6V4z"/>
+          </svg>
+          <span>completionist.me</span>
+        </a>
+        <a href="https://recomplauncher.com/achievements/u/MohandL3G" target="_blank" rel="noopener noreferrer" class="hud-profile-link-pill link-recomp" id="profileLinkRecomp">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
+          </svg>
+          <span>RecompLauncher</span>
+        </a>
+      </nav>
+
       <!-- Unified Games Collection Section -->
       <section class="hud-section" id="librarySection">
         <div class="hud-section-header">
@@ -283,7 +307,7 @@
         <span class="hud-footer-divider">•</span>
         <span class="hud-footer-desc">Self-Hosted Achievements Passport & Embed Engine</span>
         <span class="hud-footer-divider">•</span>
-        <span class="hud-badge-version" id="appVersionBadge">v0.2.1</span>
+        <span class="hud-badge-version" id="appVersionBadge">v0.3.0</span>
       </div>
     </footer>
   </div>
@@ -499,16 +523,16 @@
       <div class="hud-share-header">
         <div class="hud-badge-cyan">CONFIGURATION</div>
         <h2 class="hud-modal-title" id="settingsModalTitle">TrophyVault Settings</h2>
-        <p class="hud-share-desc">Manage profile, avatar, Steam Web API ingestion, and external API settings.</p>
+        <p class="hud-share-desc">Manage profile links, avatar, Steam Web API, RecompLauncher, and CloudRedirect RustFS S3 sync.</p>
       </div>
 
       <div class="hud-settings-sections">
-        <!-- Setting 1: Profile & Avatar -->
+        <!-- Setting 1: Profile, Avatar & External Links -->
         <div class="hud-settings-section">
           <div class="hud-settings-section-head">
             <div>
-              <h3 class="hud-settings-section-title">1. Profile &amp; Avatar</h3>
-              <p class="hud-settings-section-sub">Customize your display name, slogan, and square profile avatar.</p>
+              <h3 class="hud-settings-section-title">1. Profile, Avatar &amp; External Links</h3>
+              <p class="hud-settings-section-sub">Customize your display name, slogan, square avatar, and central hub profile links.</p>
             </div>
           </div>
 
@@ -547,6 +571,27 @@
                 <label for="settingsSlogan" class="hud-form-label">SLOGAN</label>
                 <div class="hud-input-frame">
                   <input type="text" id="settingsSlogan" class="hud-input-field" maxlength="64" placeholder="Optional hunter slogan or title" autocomplete="off">
+                </div>
+              </div>
+
+              <div class="hud-form-group">
+                <label for="settingsSteamProfileUrl" class="hud-form-label">STEAM PROFILE URL</label>
+                <div class="hud-input-frame">
+                  <input type="url" id="settingsSteamProfileUrl" class="hud-input-field" placeholder="https://steamcommunity.com/profiles/76561198423209668" autocomplete="off">
+                </div>
+              </div>
+
+              <div class="hud-form-group">
+                <label for="settingsCompletionistUrl" class="hud-form-label">COMPLETIONIST.ME URL</label>
+                <div class="hud-input-frame">
+                  <input type="url" id="settingsCompletionistUrl" class="hud-input-field" placeholder="https://completionist.me/steam/profile/76561198423209668" autocomplete="off">
+                </div>
+              </div>
+
+              <div class="hud-form-group">
+                <label for="settingsRecompLauncherUrl" class="hud-form-label">RECOMPLAUNCHER PROFILE URL</label>
+                <div class="hud-input-frame">
+                  <input type="url" id="settingsRecompLauncherUrl" class="hud-input-field" placeholder="https://recomplauncher.com/achievements/u/MohandL3G" autocomplete="off">
                 </div>
               </div>
             </div>
@@ -588,35 +633,79 @@
           </div>
         </div>
 
-        <!-- Setting 3: RecompVault API -->
+        <!-- Setting 3: RecompLauncher Public Profile -->
         <div class="hud-settings-section">
           <div class="hud-settings-section-head">
             <div>
-              <h3 class="hud-settings-section-title">3. RecompVault API</h3>
-              <p class="hud-settings-section-sub">Sync tracked recomp/decomp games, playtime, sessions, and cover art from RecompVault.</p>
+              <h3 class="hud-settings-section-title">3. RecompLauncher Public Profile</h3>
+              <p class="hud-settings-section-sub">Read-only sync of decomp/recomp games, achievements, and playtime from your public RecompLauncher profile.</p>
             </div>
-            <span class="hud-status-pill pill-muted" id="rvStatusPill">NOT CONFIGURED</span>
+            <span class="hud-status-pill pill-muted" id="rlStatusPill">NOT CONFIGURED</span>
           </div>
 
-          <div class="hud-settings-grid">
-            <div class="hud-form-group">
-              <label for="settingsRvUrl" class="hud-form-label">RECOMPVAULT API URL</label>
-              <div class="hud-input-frame">
-                <input type="url" id="settingsRvUrl" class="hud-input-field" placeholder="https://recompapi.mohandl3g.ly" autocomplete="off">
-              </div>
-            </div>
-
-            <div class="hud-form-group">
-              <label for="settingsRvKey" class="hud-form-label">RECOMPVAULT API KEY</label>
-              <div class="hud-input-frame">
-                <input type="password" id="settingsRvKey" class="hud-input-field" placeholder="Enter RecompVault API key (leave blank to keep existing)" autocomplete="off">
-              </div>
+          <div class="hud-form-group">
+            <label for="settingsRlUsername" class="hud-form-label">RECOMPLAUNCHER USERNAME</label>
+            <div class="hud-input-frame">
+              <input type="text" id="settingsRlUsername" class="hud-input-field" placeholder="MohandL3G" autocomplete="off">
             </div>
           </div>
 
           <div class="hud-settings-section-head" style="align-items: center;">
-            <p class="hud-form-help" id="rvSyncMetaText" style="margin: 0;">Last sync: Never</p>
-            <button type="button" class="hud-btn hud-btn-outline hud-btn-sm" id="settingsForceSyncRvBtn">Force Sync RecompVault</button>
+            <p class="hud-form-help" id="rlSyncMetaText" style="margin: 0;">Last sync: Never</p>
+            <button type="button" class="hud-btn hud-btn-outline hud-btn-sm" id="settingsForceSyncRlBtn">Force Sync RecompLauncher</button>
+          </div>
+        </div>
+
+        <!-- Setting 4: CloudRedirect RustFS S3 -->
+        <div class="hud-settings-section">
+          <div class="hud-settings-section-head">
+            <div>
+              <h3 class="hud-settings-section-title">4. CloudRedirect RustFS S3</h3>
+              <p class="hud-settings-section-sub">Monotonically merge offline/Family-shared Steam playtime and achievement unlocks from your RustFS bucket.</p>
+            </div>
+            <span class="hud-status-pill pill-muted" id="crStatusPill">NOT CONFIGURED</span>
+          </div>
+
+          <div class="hud-settings-grid">
+            <div class="hud-form-group">
+              <label for="settingsCrEndpoint" class="hud-form-label">S3 ENDPOINT URL</label>
+              <div class="hud-input-frame">
+                <input type="url" id="settingsCrEndpoint" class="hud-input-field" placeholder="http://192.168.0.100:9000" autocomplete="off">
+              </div>
+            </div>
+
+            <div class="hud-form-group">
+              <label for="settingsCrBucket" class="hud-form-label">S3 BUCKET</label>
+              <div class="hud-input-frame">
+                <input type="text" id="settingsCrBucket" class="hud-input-field" placeholder="cloudredirect" autocomplete="off">
+              </div>
+            </div>
+
+            <div class="hud-form-group">
+              <label for="settingsCrAccountId" class="hud-form-label">STEAM ACCOUNT ID (32-BIT)</label>
+              <div class="hud-input-frame">
+                <input type="text" id="settingsCrAccountId" class="hud-input-field" placeholder="462943940" autocomplete="off">
+              </div>
+            </div>
+
+            <div class="hud-form-group">
+              <label for="settingsCrAccessKey" class="hud-form-label">S3 ACCESS KEY</label>
+              <div class="hud-input-frame">
+                <input type="password" id="settingsCrAccessKey" class="hud-input-field" placeholder="Enter S3 access key (leave blank to keep existing)" autocomplete="off">
+              </div>
+            </div>
+          </div>
+
+          <div class="hud-form-group">
+            <label for="settingsCrSecretKey" class="hud-form-label">S3 SECRET KEY</label>
+            <div class="hud-input-frame">
+              <input type="password" id="settingsCrSecretKey" class="hud-input-field" placeholder="Enter S3 secret key (leave blank to keep existing)" autocomplete="off">
+            </div>
+          </div>
+
+          <div class="hud-settings-section-head" style="align-items: center;">
+            <p class="hud-form-help" id="crSyncMetaText" style="margin: 0;">Last sync: Never</p>
+            <button type="button" class="hud-btn hud-btn-outline hud-btn-sm" id="settingsForceSyncCrBtn">Force Sync CloudRedirect</button>
           </div>
         </div>
 

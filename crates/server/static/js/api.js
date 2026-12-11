@@ -153,23 +153,50 @@ export class TrophyVaultApi {
   }
 
   /**
-   * Trigger non-blocking RecompVault API sync
+   * Trigger non-blocking RecompLauncher public-profile sync
    */
-  async syncRecompVault({ force = false, password = '' } = {}) {
+  async triggerRecompLauncherSync({ force = false, password = '' } = {}) {
     const headers = { 'Accept': 'application/json' };
     if (force && password) {
       headers['X-Admin-Password'] = password;
     }
     const query = force ? '?force=true' : '';
-    const res = await fetch(`${this.baseUrl}/api/sync/recompvault${query}`, {
+    const res = await fetch(`${this.baseUrl}/api/sync/recomplauncher${query}`, {
       method: 'POST',
       headers
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data.message || `RecompVault sync failed (HTTP ${res.status})`);
+      throw new Error(data.message || `RecompLauncher sync failed (HTTP ${res.status})`);
     }
     return data;
+  }
+
+  /**
+   * Trigger non-blocking CloudRedirect RustFS S3 sync
+   */
+  async syncCloudRedirect({ force = false, password = '' } = {}) {
+    const headers = { 'Accept': 'application/json' };
+    if (force && password) {
+      headers['X-Admin-Password'] = password;
+    }
+    const query = force ? '?force=true' : '';
+    const res = await fetch(`${this.baseUrl}/api/sync/cloudredirect${query}`, {
+      method: 'POST',
+      headers
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.message || `CloudRedirect sync failed (HTTP ${res.status})`);
+    }
+    return data;
+  }
+
+  /**
+   * Backwards-compatible alias
+   */
+  async syncRecompLauncher(opts = {}) {
+    return this.triggerRecompLauncherSync(opts);
   }
 }
 
@@ -209,7 +236,7 @@ export function normalizePlatform(platform = '', source = '') {
   const p = (platform || '').toLowerCase();
   const s = (source || '').toLowerCase();
   if (
-    s === 'recompvault' ||
+    s === 'recomplauncher' ||
     p.includes('recomp') ||
     p.includes('decomp') ||
     p.includes('wii u') ||
@@ -221,7 +248,7 @@ export function normalizePlatform(platform = '', source = '') {
   ) {
     return 'Recomp';
   }
-  if (p.includes('steam') || p.includes('luatools') || p.includes('stplug')) return 'Steam';
+  if (s === 'cloudredirect' || p.includes('steam') || p.includes('luatools') || p.includes('stplug')) return 'Steam';
   return platform || 'Steam';
 }
 

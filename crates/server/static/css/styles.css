@@ -2370,3 +2370,50 @@ body.hud-body {
     grid-template-columns: 1fr;
   }
 }
+
+/* External Gaming Profile Links Bar */
+.hud-profile-links-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: -20px;
+}
+
+.hud-profile-link-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-muted);
+  color: var(--text-primary);
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-decoration: none;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, color 0.18s ease;
+}
+
+.hud-profile-link-pill:hover {
+  transform: translateY(-1px);
+  color: #fff;
+}
+
+.hud-profile-link-pill.link-steam:hover {
+  border-color: rgba(102, 192, 244, 0.7);
+  box-shadow: 0 0 14px rgba(102, 192, 244, 0.25);
+}
+
+.hud-profile-link-pill.link-completionist:hover {
+  border-color: rgba(255, 215, 0, 0.7);
+  box-shadow: 0 0 14px rgba(255, 215, 0, 0.22);
+}
+
+.hud-profile-link-pill.link-recomp:hover {
+  border-color: rgba(0, 255, 136, 0.7);
+  box-shadow: 0 0 14px rgba(0, 255, 136, 0.22);
+}

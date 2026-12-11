@@ -126,7 +126,7 @@ async fn test_health_endpoint() {
     let body: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
     assert_eq!(body["status"], "ok");
     assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(body["version"], "0.3.1");
+    assert_eq!(body["version"], "0.3.2");
 }
 
 #[tokio::test]
@@ -1168,10 +1168,6 @@ async fn test_settings_get_never_exposes_secrets_and_defaults() {
         "https://steamcommunity.com/profiles/76561198423209668"
     );
     assert_eq!(
-        json["profile"]["completionist_profile_url"],
-        "https://completionist.me/steam/profile/76561198423209668"
-    );
-    assert_eq!(
         json["profile"]["recomplauncher_profile_url"],
         "https://recomplauncher.com/achievements/u/MohandL3G"
     );
@@ -1220,7 +1216,6 @@ async fn test_settings_update_requires_admin_and_persists_to_sqlite() {
         "username": "VaultAdmin",
         "slogan": "TROPHY COLLECTOR",
         "steam_profile_url": "https://steamcommunity.com/id/vaultadmin",
-        "completionist_profile_url": "https://completionist.me/steam/profile/76561198000012345",
         "recomplauncher_profile_url": "https://recomplauncher.com/achievements/u/VaultAdmin",
         "steam_api_key": "secret-steam-key-12345",
         "steam_id": "76561198000012345",
@@ -1291,10 +1286,6 @@ async fn test_settings_update_requires_admin_and_persists_to_sqlite() {
     assert_eq!(
         json["profile"]["steam_profile_url"],
         "https://steamcommunity.com/id/vaultadmin"
-    );
-    assert_eq!(
-        json["profile"]["completionist_profile_url"],
-        "https://completionist.me/steam/profile/76561198000012345"
     );
     assert_eq!(
         json["profile"]["recomplauncher_profile_url"],
@@ -1944,10 +1935,6 @@ async fn test_recomplauncher_sync_mock_server_monotonic_and_steam_preserved() {
     assert_eq!(
         stats_json["links"]["steam_url"],
         "https://steamcommunity.com/profiles/76561198423209668"
-    );
-    assert_eq!(
-        stats_json["links"]["completionist_url"],
-        "https://completionist.me/steam/profile/76561198423209668"
     );
     assert_eq!(
         stats_json["links"]["recomplauncher_url"],

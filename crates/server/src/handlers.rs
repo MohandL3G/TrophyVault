@@ -47,7 +47,6 @@ pub struct ProfileSettingsStatus {
     pub slogan: String,
     pub has_avatar: bool,
     pub steam_profile_url: String,
-    pub completionist_profile_url: String,
     pub recomplauncher_profile_url: String,
 }
 
@@ -109,7 +108,6 @@ pub struct UpdateSettingsRequest {
     pub username: Option<String>,
     pub slogan: Option<String>,
     pub steam_profile_url: Option<String>,
-    pub completionist_profile_url: Option<String>,
     pub recomplauncher_profile_url: Option<String>,
     pub steam_api_key: Option<String>,
     pub clear_steam_api_key: Option<bool>,
@@ -145,7 +143,6 @@ pub struct BadgeQuery {
 #[derive(Debug, Serialize)]
 pub struct ProfileLinksSummary {
     pub steam_url: String,
-    pub completionist_url: String,
     pub recomplauncher_url: String,
 }
 
@@ -570,7 +567,6 @@ pub async fn stats_handler(State(state): State<SharedState>) -> Json<LibraryStat
     let slogan = current_state.effective_slogan();
     let links = ProfileLinksSummary {
         steam_url: current_state.effective_steam_profile_url(),
-        completionist_url: current_state.effective_completionist_profile_url(),
         recomplauncher_url: current_state.effective_recomplauncher_profile_url(),
     };
 
@@ -1019,7 +1015,6 @@ async fn build_settings_status(state: &SharedState) -> SettingsStatusResponse {
             slogan: guard.effective_slogan(),
             has_avatar: guard.avatar_path.exists(),
             steam_profile_url: guard.effective_steam_profile_url(),
-            completionist_profile_url: guard.effective_completionist_profile_url(),
             recomplauncher_profile_url: guard.effective_recomplauncher_profile_url(),
         },
         steam: SteamSettingsStatus {
@@ -1108,10 +1103,6 @@ pub async fn update_settings_handler(
         set_optional_trimmed(&mut guard.settings.username, &payload.username);
         set_optional_trimmed(&mut guard.settings.slogan, &payload.slogan);
         set_optional_trimmed(&mut guard.settings.steam_profile_url, &payload.steam_profile_url);
-        set_optional_trimmed(
-            &mut guard.settings.completionist_profile_url,
-            &payload.completionist_profile_url,
-        );
         set_optional_trimmed(
             &mut guard.settings.recomplauncher_profile_url,
             &payload.recomplauncher_profile_url,

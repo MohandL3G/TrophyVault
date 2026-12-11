@@ -24,7 +24,6 @@ pub mod meta_keys {
     pub const PROFILE_USERNAME: &str = "profile_username";
     pub const PROFILE_SLOGAN: &str = "profile_slogan";
     pub const STEAM_PROFILE_URL: &str = "steam_profile_url";
-    pub const COMPLETIONIST_PROFILE_URL: &str = "completionist_profile_url";
     pub const RECOMPLAUNCHER_PROFILE_URL: &str = "recomplauncher_profile_url";
     pub const STEAM_API_KEY: &str = "steam_api_key";
     pub const STEAM_ID: &str = "steam_id";
@@ -125,7 +124,6 @@ pub struct ServerConfig {
     pub static_dir: PathBuf,
     // Setting 1: Profile & External Links
     pub steam_profile_url: Option<String>,
-    pub completionist_profile_url: Option<String>,
     pub recomplauncher_profile_url: Option<String>,
     // Setting 2: Steam Web API
     pub steam_api_key: Option<String>,
@@ -156,7 +154,6 @@ impl Default for ServerConfig {
             avatar_path: PathBuf::from("./data/avatar.png"),
             static_dir: PathBuf::from("static"),
             steam_profile_url: None,
-            completionist_profile_url: None,
             recomplauncher_profile_url: None,
             steam_api_key: None,
             steam_id: DEFAULT_STEAM_ID.to_string(),
@@ -300,7 +297,6 @@ impl ServerConfig {
             avatar_path,
             static_dir,
             steam_profile_url: None,
-            completionist_profile_url: None,
             recomplauncher_profile_url: None,
             steam_api_key: None,
             steam_id: DEFAULT_STEAM_ID.to_string(),
@@ -324,7 +320,6 @@ pub struct RuntimeSettings {
     pub username: Option<String>,
     pub slogan: Option<String>,
     pub steam_profile_url: Option<String>,
-    pub completionist_profile_url: Option<String>,
     pub recomplauncher_profile_url: Option<String>,
     pub steam_api_key: Option<String>,
     pub steam_id: String,
@@ -346,7 +341,6 @@ impl RuntimeSettings {
             username: config.username.clone(),
             slogan: config.slogan.clone(),
             steam_profile_url: config.steam_profile_url.clone(),
-            completionist_profile_url: config.completionist_profile_url.clone(),
             recomplauncher_profile_url: config.recomplauncher_profile_url.clone(),
             steam_api_key: config.steam_api_key.clone(),
             steam_id: config.steam_id.clone(),
@@ -423,7 +417,6 @@ impl AppState {
         let username = meta_non_empty(&meta, meta_keys::PROFILE_USERNAME);
         let slogan = meta_non_empty(&meta, meta_keys::PROFILE_SLOGAN);
         let steam_profile_url = meta_non_empty(&meta, meta_keys::STEAM_PROFILE_URL);
-        let completionist_profile_url = meta_non_empty(&meta, meta_keys::COMPLETIONIST_PROFILE_URL);
         let recomplauncher_profile_url = meta_non_empty(&meta, meta_keys::RECOMPLAUNCHER_PROFILE_URL);
         let steam_api_key = meta_non_empty(&meta, meta_keys::STEAM_API_KEY);
         let steam_id = meta_non_empty(&meta, meta_keys::STEAM_ID)
@@ -477,7 +470,6 @@ impl AppState {
                 username,
                 slogan,
                 steam_profile_url,
-                completionist_profile_url,
                 recomplauncher_profile_url,
                 steam_api_key,
                 steam_id,
@@ -586,17 +578,6 @@ impl AppState {
             .unwrap_or_else(|| format!("https://steamcommunity.com/profiles/{}", self.settings.steam_id))
     }
 
-    /// Returns effective completionist.me profile URL.
-    pub fn effective_completionist_profile_url(&self) -> String {
-        self.settings
-            .completionist_profile_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("https://completionist.me/steam/profile/{}", self.settings.steam_id))
-    }
-
     /// Returns effective RecompLauncher public profile URL.
     pub fn effective_recomplauncher_profile_url(&self) -> String {
         self.settings
@@ -684,10 +665,6 @@ impl AppState {
                 (
                     meta_keys::STEAM_PROFILE_URL,
                     self.settings.steam_profile_url.as_deref(),
-                ),
-                (
-                    meta_keys::COMPLETIONIST_PROFILE_URL,
-                    self.settings.completionist_profile_url.as_deref(),
                 ),
                 (
                     meta_keys::RECOMPLAUNCHER_PROFILE_URL,

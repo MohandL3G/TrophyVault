@@ -94,7 +94,6 @@ class TrophyVaultApp {
       statCompletionFill: document.getElementById('statCompletionFill'),
       statPlaytime: document.getElementById('statPlaytime'),
       profileLinkSteam: document.getElementById('profileLinkSteam'),
-      profileLinkCompletionist: document.getElementById('profileLinkCompletionist'),
       profileLinkRecomp: document.getElementById('profileLinkRecomp'),
 
       // Library Controls & Filters
@@ -123,7 +122,6 @@ class TrophyVaultApp {
       settingsUsername: document.getElementById('settingsUsername'),
       settingsSlogan: document.getElementById('settingsSlogan'),
       settingsSteamProfileUrl: document.getElementById('settingsSteamProfileUrl'),
-      settingsCompletionistUrl: document.getElementById('settingsCompletionistUrl'),
       settingsRecompLauncherUrl: document.getElementById('settingsRecompLauncherUrl'),
       avatarDropZone: document.getElementById('avatarDropZone'),
       avatarCanvas: document.getElementById('avatarCanvas'),
@@ -584,7 +582,7 @@ class TrophyVaultApp {
       ]);
 
       if (this.dom.appVersionBadge) {
-        const rawVer = health?.version ? String(health.version).trim() : '0.3.1';
+        const rawVer = health?.version ? String(health.version).trim() : '0.3.2';
         this.dom.appVersionBadge.textContent = rawVer.startsWith('v') ? rawVer : `v${rawVer}`;
       }
 
@@ -688,7 +686,6 @@ class TrophyVaultApp {
 
     const links = stats.links || {};
     if (this.dom.profileLinkSteam && links.steam_url) this.dom.profileLinkSteam.href = links.steam_url;
-    if (this.dom.profileLinkCompletionist && links.completionist_url) this.dom.profileLinkCompletionist.href = links.completionist_url;
     if (this.dom.profileLinkRecomp && links.recomplauncher_url) this.dom.profileLinkRecomp.href = links.recomplauncher_url;
   }
 
@@ -1727,9 +1724,6 @@ class TrophyVaultApp {
       if (this.dom.settingsSteamProfileUrl) {
         this.dom.settingsSteamProfileUrl.value = profile.steam_profile_url || '';
       }
-      if (this.dom.settingsCompletionistUrl) {
-        this.dom.settingsCompletionistUrl.value = profile.completionist_profile_url || '';
-      }
       if (this.dom.settingsRecompLauncherUrl) {
         this.dom.settingsRecompLauncherUrl.value = profile.recomplauncher_profile_url || '';
       }
@@ -1827,7 +1821,6 @@ class TrophyVaultApp {
       username,
       slogan,
       steam_profile_url: this.dom.settingsSteamProfileUrl?.value.trim() ?? '',
-      completionist_profile_url: this.dom.settingsCompletionistUrl?.value.trim() ?? '',
       recomplauncher_profile_url: this.dom.settingsRecompLauncherUrl?.value.trim() ?? '',
       steam_id: this.dom.settingsSteamId?.value.trim() || '76561198423209668',
       steam_sync_cooldown_secs: Number(this.dom.settingsCooldownSecs?.value ?? 300),
@@ -1877,7 +1870,6 @@ class TrophyVaultApp {
         this.stats.slogan = savedSlogan;
         this.stats.links = {
           steam_url: updated?.profile?.steam_profile_url || '',
-          completionist_url: updated?.profile?.completionist_profile_url || '',
           recomplauncher_url: updated?.profile?.recomplauncher_profile_url || '',
         };
       }

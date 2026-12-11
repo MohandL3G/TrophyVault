@@ -2408,11 +2408,6 @@ body.hud-body {
   box-shadow: 0 0 14px rgba(102, 192, 244, 0.25);
 }
 
-.hud-profile-link-pill.link-completionist:hover {
-  border-color: rgba(255, 215, 0, 0.7);
-  box-shadow: 0 0 14px rgba(255, 215, 0, 0.22);
-}
-
 .hud-profile-link-pill.link-recomp:hover {
   border-color: rgba(0, 255, 136, 0.7);
   box-shadow: 0 0 14px rgba(0, 255, 136, 0.22);

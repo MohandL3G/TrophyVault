@@ -7,7 +7,7 @@ This repository contains **TrophyVault**, a pure Web/Server Rust workspace power
 The project is structured as a Cargo workspace with two crates:
 
 - **`trophyvault-core` (`crates/core`)**: Shared data models, SQLite storage engine (`trophyvault.db` tables `games`, `trophies`, `metadata`, `preferences`, `manual_games`), SVG generator (`resvg` 0.44, `tiny-skia` 0.11), and Bloodborne/Steam helpers.
-- **`trophyvault-server` (`crates/server`)**: Headless web server and REST API built with `axum` (0.7), `tokio`, and `reqwest`. Serves the cyberpunk web showcase (`static/`), ingests Steam library & achievement data via the Steam Web API (`src/steam.rs`), manages Two Settings (`Steam API` + `CloudRedirect API` placeholder), renders dynamic SVG passport cards and badges, and broadcasts live SSE updates. Packaged for production via multi-stage Docker (`Dockerfile`).
+- **`trophyvault-server` (`crates/server`)**: Headless web server and REST API built with `axum` (0.7), `tokio`, and `reqwest`. Serves the cyberpunk web showcase (`static/`), ingests Steam Web API (`src/steam.rs`), RecompLauncher public profiles (`src/recomplauncher.rs`), and CloudRedirect RustFS S3 (`src/cloudredirect.rs`), manages SQLite metadata Settings, renders dynamic SVG passport cards and badges, and broadcasts live SSE updates. Packaged for production via multi-stage Docker (`Dockerfile`).
 
 ## Project Structure
 
@@ -31,20 +31,12 @@ The project is structured as a Cargo workspace with two crates:
 
 When developing features, bug fixes, or enhancements:
 
-1. **Issue Creation & Assignment Mandate**:
-   - Every task must have an associated GitHub Issue. Check existing open issues (`gh issue list`).
-   - When creating an issue (`gh issue create`), **ALWAYS**:
-     - Assign it to the author (`MohandL3G`) using `--assignee "@me"`.
-     - Assign the appropriate classification label/tag (e.g. `--label "enhancement"` or `--label "bug"`, `--label "documentation"`).
-2. **Feature Branch**: Create a dedicated feature branch for the work (e.g., `git checkout -b <issue-number>-<short-description>`). Never commit feature work directly to `main`.
-3. **Targeted Implementation**: Keep changes scoped strictly to the task. Maintain clean code and formatting.
-4. **Pull Request Mandate**:
-   - Push the branch and create a Pull Request using `gh pr create`.
-   - **MANDATORY**: Always assign `@me` (`MohandL3G`) to all PRs using `--assignee "@me"`.
-   - Always assign appropriate labels/tags where applicable (e.g. `--label "enhancement"` or `--label "bug"`).
-   - Reference the issue in the PR description (e.g., `Closes #<issue-id>`).
-5. **Merge & Deployment**:
-   - Merge verified PRs into `main` using squash merge (`gh pr merge <PR_NUM> --squash --delete-branch`).
-   - Verify the GitHub Actions CI & Docker build workflow (`ghcr.io/mohandl3g/trophyvault`), then deploy to CT 100 via Docker Compose.
-6. **Visual Verification**:
-   - Use the local Playwright MCP in CT 103 to verify UI changes and capture screenshots against the deployed instance (`https://vault.mohandl3g.ly` / `http://192.168.0.100:5050`) before closing tasks.
+1. **Direct Commits & Pushes (`main`):**
+   - Work directly on `main` using clean Conventional Commits (`feat:`, `fix:`, `docs:`, etc.) and push straight to `origin main`.
+   - GitHub Actions CI (`CI TrophyVault Server`) and Docker publishing (`Publish Docker Image` -> `ghcr.io/mohandl3g/trophyvault`) run automatically on push to `main`.
+   - Leave GitHub Issues and Pull Requests open for external contributors and forks — **do not** create Issues or PRs unless Mohand explicitly requests them.
+2. **Targeted Implementation & Local Tests:**
+   - Keep changes scoped strictly to the task. Maintain clean code and formatting.
+   - Verify with `cargo test --workspace` and `node --check crates/server/static/js/*.js` before pushing.
+3. **Deployment & Visual Verification:**
+   - Wait for `Publish Docker Image` on `main` to succeed, back up `/root/appdata/trophyvault/trophyvault.db`, deploy on CT 100 via Docker Compose, and verify `/api/health` and live UI with local Playwright MCP on CT 103 (`https://trophyvault.mohandl3g.ly`).

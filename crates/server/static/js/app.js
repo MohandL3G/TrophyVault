@@ -584,7 +584,7 @@ class TrophyVaultApp {
       ]);
 
       if (this.dom.appVersionBadge) {
-        const rawVer = health?.version ? String(health.version).trim() : '0.3.0';
+        const rawVer = health?.version ? String(health.version).trim() : '0.3.1';
         this.dom.appVersionBadge.textContent = rawVer.startsWith('v') ? rawVer : `v${rawVer}`;
       }
 

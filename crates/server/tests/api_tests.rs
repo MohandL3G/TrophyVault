@@ -126,7 +126,7 @@ async fn test_health_endpoint() {
     let body: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
     assert_eq!(body["status"], "ok");
     assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(body["version"], "0.3.0");
+    assert_eq!(body["version"], "0.3.1");
 }
 
 #[tokio::test]
@@ -2007,6 +2007,26 @@ async fn test_cloudredirect_s3_sync_mock_server_monotonic_and_family_shared() {
                                 },
                                 "achievements": []
                             },
+                            "2005010": {
+                                "playtime": {
+                                    "minutes_forever": 1606,
+                                    "last_played": 1740500000
+                                },
+                                "achievements": [
+                                    {
+                                        "stat_id": 1,
+                                        "bits": 2,
+                                        "unlock_times": [0, 1740500100],
+                                        "names": ["Purge", "Chain Sword"]
+                                    },
+                                    {
+                                        "stat_id": 2,
+                                        "bits": 1,
+                                        "unlock_times": [1740500200],
+                                        "names": ["Emperor Protects"]
+                                    }
+                                ]
+                            },
                             "3017860": {
                                 "playtime": {
                                     "minutes_forever": 1686,
@@ -2050,8 +2070,8 @@ async fn test_cloudredirect_s3_sync_mock_server_monotonic_and_family_shared() {
         .route(
             "/ISteamUserStats/GetSchemaForGame/v0002/",
             get(|AxumQuery(params): AxumQuery<HashMap<String, String>>| async move {
-                if params.get("appid").map(String::as_str) == Some("3017860") {
-                    axum::Json(serde_json::json!({
+                match params.get("appid").map(String::as_str) {
+                    Some("3017860") => axum::Json(serde_json::json!({
                         "game": {
                             "gameName": "DOOM: The Dark Ages",
                             "availableGameStats": {
@@ -2062,9 +2082,24 @@ async fn test_cloudredirect_s3_sync_mock_server_monotonic_and_family_shared() {
                                 ]
                             }
                         }
-                    }))
-                } else {
-                    axum::Json(serde_json::json!({}))
+                    })),
+                    Some("2005010") => axum::Json(serde_json::json!({
+                        "game": {
+                            "gameName": "Warhammer 40,000 Boltgun",
+                            "availableGameStats": {
+                                "achievements": (0..33).map(|i| {
+                                    let disp = match i {
+                                        0 => "Purge".to_string(),
+                                        1 => "Chain Sword".to_string(),
+                                        32 => "Emperor Protects".to_string(),
+                                        _ => format!("Boltgun {}", i),
+                                    };
+                                    serde_json::json!({ "name": format!("BG_{}", i), "displayName": disp, "description": "Desc" })
+                                }).collect::<Vec<_>>()
+                            }
+                        }
+                    })),
+                    _ => axum::Json(serde_json::json!({})),
                 }
             }),
         )
@@ -2111,7 +2146,29 @@ async fn test_cloudredirect_s3_sync_mock_server_monotonic_and_family_shared() {
         ..ServerConfig::default()
     };
 
-    let state = Arc::new(RwLock::new(AppState::with_database(&config, create_test_db())));
+    // Seed existing Steam DB + empty-trophies stub (2005010 Boltgun) to test schema backfill
+    let mut seed_db = create_test_db();
+    seed_db.games.insert(
+        "2005010".to_string(),
+        SavedGameEntry {
+            id: "2005010".to_string(),
+            name: "Warhammer 40,000 Boltgun".to_string(),
+            platform: "Steam".to_string(),
+            appid: Some("2005010".to_string()),
+            unlocked: 2,
+            total: 33,
+            pct: 6,
+            platinum: false,
+            base_playtime_minutes: 0,
+            playtime_minutes: 1500,
+            last_played: None,
+            source: "steam".to_string(),
+            last_scanned: 1730000000,
+            cover_url: None,
+            trophies: Vec::new(),
+        },
+    );
+    let state = Arc::new(RwLock::new(AppState::with_database(&config, seed_db)));
     let app = create_app(state, static_dir);
 
     // 1. Before configuration -> not_configured
@@ -2175,10 +2232,10 @@ async fn test_cloudredirect_s3_sync_mock_server_monotonic_and_family_shared() {
     )
     .unwrap();
     assert_eq!(sync_json["status"], "completed");
-    assert_eq!(sync_json["games_merged"], 2); // 374320 updated last_played + 3017860 inserted; 999000 ignored
+    assert_eq!(sync_json["games_merged"], 3); // 374320 + existing empty-manifest 2005010 + new 3017860; 999000 ignored
     assert_eq!(s3_master_calls.load(Ordering::SeqCst), 1);
 
-    // 4. Verify monotonic merge & newly resolved Family-shared Steam game (3017860)
+    // 4. Verify monotonic merge & newly resolved Family-shared Steam game (3017860) + backfilled Boltgun (2005010)
     let games_res = app
         .clone()
         .oneshot(Request::builder().uri("/api/games").method("GET").body(Body::empty()).unwrap())
@@ -2188,7 +2245,26 @@ async fn test_cloudredirect_s3_sync_mock_server_monotonic_and_family_shared() {
         &games_res.into_body().collect().await.unwrap().to_bytes(),
     )
     .unwrap();
-    assert_eq!(games.len(), 3); // 2 seeded + DOOM: The Dark Ages
+    assert_eq!(games.len(), 4); // 3 seeded + DOOM: The Dark Ages
+
+    let boltgun_trophies_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/games/2005010/trophies")
+                .method("GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let boltgun_trophies: Vec<serde_json::Value> = serde_json::from_slice(
+        &boltgun_trophies_res.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(boltgun_trophies.len(), 33);
+    assert!(boltgun_trophies.iter().any(|t| t["name"] == "Chain Sword" && t["unlocked"] == true && t["unlocked_time"] == 1740500100));
+    assert!(boltgun_trophies.iter().any(|t| t["name"] == "Emperor Protects" && t["unlocked"] == true && t["unlocked_time"] == 1740500200));
 
     let ds3 = games.iter().find(|g| g["id"] == "374320").unwrap();
     // Playtime must stay monotonic 5400 (never reduced to 120), last_played upgraded to 1740000000
@@ -2236,5 +2312,130 @@ async fn test_cloudredirect_s3_sync_mock_server_monotonic_and_family_shared() {
     assert_eq!(settings_json["cloudredirect"]["configured"], true);
     assert_eq!(settings_json["cloudredirect"]["last_sync_status"], "ok");
     assert!(settings_json["cloudredirect"]["last_sync_at"].as_u64().is_some());
+}
+
+#[tokio::test]
+async fn test_steam_backfills_missing_manifests_for_unowned_db_entries() {
+    use axum::extract::Query as AxumQuery;
+    use axum::routing::get;
+
+    let mock_router = axum::Router::new()
+        .route(
+            "/ISteamUser/GetPlayerSummaries/v0002/",
+            get(|| async { axum::Json(serde_json::json!({ "response": { "players": [] } })) }),
+        )
+        .route(
+            "/IPlayerService/GetOwnedGames/v0001/",
+            get(|| async { axum::Json(serde_json::json!({ "response": { "games": [] } })) }),
+        )
+        .route(
+            "/ISteamUserStats/GetSchemaForGame/v0002/",
+            get(|AxumQuery(params): AxumQuery<HashMap<String, String>>| async move {
+                match params.get("appid").map(String::as_str) {
+                    Some("1623730") => axum::Json(serde_json::json!({
+                        "game": {
+                            "availableGameStats": {
+                                "achievements": [
+                                    { "name": "PAL_1", "displayName": "Catch a Pal", "description": "Caught first Pal" },
+                                    { "name": "PAL_2", "displayName": "Master Tamer", "description": "Reached level 50" }
+                                ]
+                            }
+                        }
+                    })),
+                    _ => axum::Json(serde_json::json!({})),
+                }
+            }),
+        )
+        .route(
+            "/ISteamUserStats/GetPlayerAchievements/v0001/",
+            get(|AxumQuery(params): AxumQuery<HashMap<String, String>>| async move {
+                if params.get("appid").map(String::as_str) == Some("1623730") {
+                    axum::Json(serde_json::json!({
+                        "playerstats": {
+                            "success": true,
+                            "achievements": [
+                                { "apiname": "PAL_1", "achieved": 1, "unlocktime": 1742000000 },
+                                { "apiname": "PAL_2", "achieved": 0, "unlocktime": 0 }
+                            ]
+                        }
+                    }))
+                } else {
+                    axum::Json(serde_json::json!({ "playerstats": { "success": false } }))
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let db_path = temp_dir.path().join("steam_backfill_test.db");
+    let static_dir = temp_dir.path().join("static");
+    std::fs::create_dir_all(&static_dir).unwrap();
+
+    let config = ServerConfig {
+        port: 5050,
+        api_key: "sync-token".to_string(),
+        admin_password: "admin-pass-123".to_string(),
+        db_path,
+        avatar_path: temp_dir.path().join("avatar.png"),
+        static_dir: static_dir.clone(),
+        steam_api_base_url: format!("http://{}", mock_addr),
+        ..ServerConfig::default()
+    };
+
+    let state = Arc::new(RwLock::new(AppState::with_database(&config, create_test_db())));
+    let app = create_app(state, static_dir);
+
+    let set_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/settings")
+                .method("PUT")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("X-Admin-Password", "admin-pass-123")
+                .body(Body::from(serde_json::json!({ "steam_api_key": "mock-key" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(set_res.status(), StatusCode::OK);
+
+    let sync_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/sync/steam?wait=true")
+                .method("POST")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sync_res.status(), StatusCode::OK);
+
+    let trophies_res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/games/palworld/trophies")
+                .method("GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let trophies: Vec<serde_json::Value> = serde_json::from_slice(
+        &trophies_res.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(trophies.len(), 2);
+    assert_eq!(trophies[0]["name"], "Catch a Pal");
+    assert_eq!(trophies[0]["unlocked"], true);
+    assert_eq!(trophies[0]["unlocked_time"], 1742000000);
+    assert_eq!(trophies[1]["unlocked"], false);
 }
 

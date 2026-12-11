@@ -1950,7 +1950,7 @@ dependencies = [
 
 [[package]]
 name = "trophyvault-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "dirs",
  "resvg",
@@ -1964,7 +1964,7 @@ dependencies = [
 
 [[package]]
 name = "trophyvault-server"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "axum",
  "chrono",

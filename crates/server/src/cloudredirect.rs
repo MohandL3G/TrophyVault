@@ -335,6 +335,11 @@ pub fn extract_cloudredirect_unlocks(
     let mut total_bits = 0u32;
 
     for (block_idx, block) in blocks.iter().enumerate() {
+        let block_offset = if block.stat_id > 0 {
+            (block.stat_id as usize - 1) * 32
+        } else {
+            block_idx * 32
+        };
         let mut block_count = 0u32;
         for bit_idx in 0..32usize {
             let bit_set = ((block.bits >> bit_idx) & 1) == 1;
@@ -347,7 +352,7 @@ pub fn extract_cloudredirect_unlocks(
 
             if bit_set || unlock_ts.is_some() {
                 block_count += 1;
-                unlocked_indices.push((block_idx * 32 + bit_idx, unlock_ts));
+                unlocked_indices.push((block_offset + bit_idx, unlock_ts));
                 if let Some(name) = block.names.get(bit_idx) {
                     let clean = name.trim();
                     if !clean.is_empty() {
@@ -387,6 +392,7 @@ async fn resolve_missing_app_info(
     store_base_url: &str,
     appid_num: u64,
     appid_str: &str,
+    fetch_store_details: bool,
 ) -> ResolvedAppInfo {
     let mut name: Option<String> = None;
     let mut cover_url: Option<String> = None;
@@ -401,29 +407,31 @@ async fn resolve_missing_app_info(
         }
     }
 
-    let store_url = format!(
-        "{}/api/appdetails?appids={}&l=english",
-        store_base_url.trim_end_matches('/'),
-        appid_str
-    );
-    if let Ok(resp) = http.get(&store_url).send().await {
-        if resp.status().is_success() {
-            if let Ok(map) = resp.json::<HashMap<String, StoreAppDetailsWrapper>>().await {
-                if let Some(wrapper) = map.get(appid_str) {
-                    if wrapper.success {
-                        if let Some(data) = &wrapper.data {
-                            name = data
-                                .name
-                                .as_deref()
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_string);
-                            cover_url = data
-                                .header_image
-                                .as_deref()
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_string);
+    if fetch_store_details {
+        let store_url = format!(
+            "{}/api/appdetails?appids={}&l=english",
+            store_base_url.trim_end_matches('/'),
+            appid_str
+        );
+        if let Ok(resp) = http.get(&store_url).send().await {
+            if resp.status().is_success() {
+                if let Ok(map) = resp.json::<HashMap<String, StoreAppDetailsWrapper>>().await {
+                    if let Some(wrapper) = map.get(appid_str) {
+                        if wrapper.success {
+                            if let Some(data) = &wrapper.data {
+                                name = data
+                                    .name
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string);
+                                cover_url = data
+                                    .header_image
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string);
+                            }
                         }
                     }
                 }
@@ -436,6 +444,64 @@ async fn resolve_missing_app_info(
         cover_url,
         trophies,
     }
+}
+
+fn apply_cloudredirect_unlocks(
+    trophies: &mut [SavedTrophy],
+    unlocked_names: &HashMap<String, Option<i64>>,
+    unlocked_indices: &[(usize, Option<i64>)],
+) {
+    if trophies.is_empty() || (unlocked_names.is_empty() && unlocked_indices.is_empty()) {
+        return;
+    }
+    let index_map: HashMap<usize, Option<i64>> = unlocked_indices.iter().copied().collect();
+    for (idx, t) in trophies.iter_mut().enumerate() {
+        if t.unlocked {
+            continue;
+        }
+        let matched_time = unlocked_names
+            .get(&t.name.trim().to_ascii_lowercase())
+            .or_else(|| unlocked_names.get(&t.id.trim().to_ascii_lowercase()))
+            .copied()
+            .or_else(|| index_map.get(&idx).copied());
+        if let Some(ts) = matched_time {
+            t.unlocked = true;
+            if t.unlocked_time.is_none() {
+                t.unlocked_time = ts;
+            }
+        }
+    }
+}
+
+fn build_fallback_trophies_from_blocks(blocks: &[CloudRedirectAchBlock]) -> Vec<SavedTrophy> {
+    let mut out = Vec::new();
+    for block in blocks {
+        for (bit_idx, raw_name) in block.names.iter().enumerate() {
+            let name = raw_name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let unlock_ts = block
+                .unlock_times
+                .get(bit_idx)
+                .copied()
+                .filter(|&t| t > 0)
+                .map(|t| t as i64);
+            let unlocked = ((block.bits >> bit_idx) & 1) == 1 || unlock_ts.is_some();
+            if !unlocked {
+                continue;
+            }
+            out.push(SavedTrophy {
+                id: name.to_string(),
+                name: name.to_string(),
+                description: String::new(),
+                grade: String::new(),
+                unlocked: true,
+                unlocked_time: unlock_ts,
+            });
+        }
+    }
+    out
 }
 
 /// Applies CloudRedirect playtime, `last_played`, and unlocked achievement telemetry onto `db`.
@@ -474,32 +540,35 @@ pub fn merge_cloudredirect_entry(
 
         if existing.cover_url.is_none() {
             if let Some(info) = resolved {
-                existing.cover_url = info.cover_url.clone();
+                if info.cover_url.is_some() {
+                    existing.cover_url = info.cover_url.clone();
+                }
+            }
+        }
+
+        // Backfill missing manifest from Steam GetSchemaForGame (or CloudRedirect names fallback)
+        if existing.trophies.is_empty() {
+            if let Some(info) = resolved {
+                if !info.trophies.is_empty() {
+                    existing.trophies = info.trophies.clone();
+                }
+            }
+            if existing.trophies.is_empty() && existing.total == 0 {
+                let fallback = build_fallback_trophies_from_blocks(blocks);
+                if !fallback.is_empty() {
+                    existing.trophies = fallback;
+                }
             }
         }
 
         // Union unlocked achievements monotonically by name or bit index
-        if !existing.trophies.is_empty() && (!unlocked_names.is_empty() || !unlocked_indices.is_empty())
-        {
-            let index_map: HashMap<usize, Option<i64>> = unlocked_indices.iter().copied().collect();
-            for (idx, t) in existing.trophies.iter_mut().enumerate() {
-                if t.unlocked {
-                    continue;
-                }
-                let matched_time = unlocked_names
-                    .get(&t.name.trim().to_ascii_lowercase())
-                    .or_else(|| unlocked_names.get(&t.id.trim().to_ascii_lowercase()))
-                    .copied()
-                    .or_else(|| index_map.get(&idx).copied());
-                if let Some(ts) = matched_time {
-                    t.unlocked = true;
-                    if t.unlocked_time.is_none() {
-                        t.unlocked_time = ts;
-                    }
-                }
-            }
-            let total = existing.trophies.len() as u32;
-            let unlocked = existing.trophies.iter().filter(|t| t.unlocked).count() as u32;
+        if !existing.trophies.is_empty() {
+            apply_cloudredirect_unlocks(&mut existing.trophies, &unlocked_names, &unlocked_indices);
+            let total = existing.total.max(existing.trophies.len() as u32);
+            let unlocked = existing
+                .unlocked
+                .max(existing.trophies.iter().filter(|t| t.unlocked).count() as u32)
+                .min(total);
             existing.total = total;
             existing.unlocked = unlocked;
             existing.pct = (unlocked * 100).checked_div(total).unwrap_or(0);
@@ -527,20 +596,10 @@ pub fn merge_cloudredirect_entry(
     });
 
     let mut trophies = info.trophies;
-    if !trophies.is_empty() && (!unlocked_names.is_empty() || !unlocked_indices.is_empty()) {
-        let index_map: HashMap<usize, Option<i64>> = unlocked_indices.iter().copied().collect();
-        for (idx, t) in trophies.iter_mut().enumerate() {
-            let matched_time = unlocked_names
-                .get(&t.name.trim().to_ascii_lowercase())
-                .or_else(|| unlocked_names.get(&t.id.trim().to_ascii_lowercase()))
-                .copied()
-                .or_else(|| index_map.get(&idx).copied());
-            if let Some(ts) = matched_time {
-                t.unlocked = true;
-                t.unlocked_time = ts;
-            }
-        }
+    if trophies.is_empty() {
+        trophies = build_fallback_trophies_from_blocks(blocks);
     }
+    apply_cloudredirect_unlocks(&mut trophies, &unlocked_names, &unlocked_indices);
 
     let total = if !trophies.is_empty() {
         trophies.len() as u32
@@ -732,9 +791,17 @@ pub async fn run_cloudredirect_sync(state: SharedState, force: bool) -> CloudRed
         }
     };
 
-    let existing_ids: HashSet<String> = {
+    let (existing_ids, needs_trophies_ids): (HashSet<String>, HashSet<String>) = {
         let guard = state.read().await;
-        guard.database.games.keys().cloned().collect()
+        let all_ids = guard.database.games.keys().cloned().collect();
+        let empty_trophies = guard
+            .database
+            .games
+            .iter()
+            .filter(|(_, g)| g.trophies.is_empty())
+            .map(|(k, _)| k.clone())
+            .collect();
+        (all_ids, empty_trophies)
     };
 
     let steam_client = SteamClient::new(steam_api_base).ok();
@@ -767,7 +834,8 @@ pub async fn run_cloudredirect_sync(state: SharedState, force: bool) -> CloudRed
         let permit_sem = Arc::clone(&sem);
         let s3_c = s3.clone();
         let acc_c = account_id.clone();
-        let needs_resolve = !existing_ids.contains(&appid_str);
+        let in_db = existing_ids.contains(&appid_str);
+        let needs_trophies = !in_db || needs_trophies_ids.contains(&appid_str);
         let needs_per_game = !entry.achievements.is_empty();
         let steam_c = steam_client.clone();
         let steam_k = steam_api_key.clone();
@@ -781,7 +849,7 @@ pub async fn run_cloudredirect_sync(state: SharedState, force: bool) -> CloudRed
             } else {
                 None
             };
-            let resolved = if needs_resolve {
+            let resolved = if needs_trophies {
                 if let Ok(appid_num) = appid_str.parse::<u64>() {
                     Some(
                         resolve_missing_app_info(
@@ -791,6 +859,7 @@ pub async fn run_cloudredirect_sync(state: SharedState, force: bool) -> CloudRed
                             &store_base_c,
                             appid_num,
                             &appid_str,
+                            !in_db,
                         )
                         .await,
                     )

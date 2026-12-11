@@ -452,6 +452,7 @@ pub fn is_protected_non_steam_entry(entry: &SavedGameEntry) -> bool {
     entry.source == "manual"
         || entry.source == "shortcut"
         || entry.source == "recompvault"
+        || entry.source == "recomplauncher"
         || plat_lower.contains("port")
         || plat_lower.contains("recomp")
         || plat_lower.contains("decomp")
@@ -619,13 +620,13 @@ impl Drop for SyncInProgressGuard {
     }
 }
 
-async fn fetch_game_trophies_with_retry(
+async fn fetch_schema_and_player_with_retry(
     client: &SteamClient,
     api_key: &str,
     steam_id: &str,
     appid: u64,
-) -> Option<Vec<SavedTrophy>> {
-    // Retry once on HTTP 429 rate-limit; treat private/no-stats games as None gracefully.
+) -> (Vec<SteamSchemaAchievement>, Option<Vec<SteamPlayerAchievement>>) {
+    // Retry once on HTTP 429 rate-limit; treat private/no-stats games gracefully.
     let schema = match client.fetch_game_schema(api_key, appid).await {
         Ok(s) => s,
         Err(SteamApiError::RateLimited) => {
@@ -653,6 +654,16 @@ async fn fetch_game_trophies_with_retry(
         }
     };
 
+    (schema, player)
+}
+
+async fn fetch_game_trophies_with_retry(
+    client: &SteamClient,
+    api_key: &str,
+    steam_id: &str,
+    appid: u64,
+) -> Option<Vec<SavedTrophy>> {
+    let (schema, player) = fetch_schema_and_player_with_retry(client, api_key, steam_id, appid).await;
     match player {
         Some(player_achs) => {
             let trophies = build_trophies_from_steam(&schema, &player_achs);
@@ -664,6 +675,16 @@ async fn fetch_game_trophies_with_retry(
         }
         None => None,
     }
+}
+
+fn build_uniform_schema_trophies(schema: &[SteamSchemaAchievement], all_unlocked: bool) -> Vec<SavedTrophy> {
+    let mut trophies = build_trophies_from_steam(schema, &[]);
+    if all_unlocked {
+        for t in &mut trophies {
+            t.unlocked = true;
+        }
+    }
+    trophies
 }
 
 /// Runs a full Steam Web API sync and updates `AppState`, SQLite (`games`, `trophies`, `metadata`),
@@ -867,6 +888,82 @@ pub async fn run_steam_sync(state: SharedState, force: bool) -> SteamSyncOutcome
         let trophies = fetched_trophies_map.remove(&owned.appid);
         merge_steam_game_entry(&mut db_to_save, owned, trophies, now);
     }
+
+    // 5b. Backfill missing trophy manifests for DB-tracked unowned/Family-shared Steam titles
+    // (capped at 60 prioritized titles per sync to stay safely within Valve API rate limits).
+    let mut backfill_candidates: Vec<(String, u64, u32, u32)> = existing_games_snapshot
+        .iter()
+        .filter_map(|(key, entry)| {
+            if is_protected_non_steam_entry(entry) || !entry.trophies.is_empty() {
+                return None;
+            }
+            if entry.total == 0 && entry.unlocked == 0 && entry.playtime_minutes == 0 {
+                return None;
+            }
+            let raw_appid = entry.appid.as_deref().unwrap_or(key.as_str()).trim();
+            if raw_appid.is_empty() || !raw_appid.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            let appid = raw_appid.parse::<u64>().ok()?;
+            if seen_appids.contains(&appid) {
+                return None;
+            }
+            Some((key.clone(), appid, entry.unlocked, entry.total))
+        })
+        .collect();
+    backfill_candidates.sort_by(|a, b| {
+        let a_entry = &existing_games_snapshot[&a.0];
+        let b_entry = &existing_games_snapshot[&b.0];
+        b.2.cmp(&a.2)
+            .then_with(|| b_entry.playtime_minutes.cmp(&a_entry.playtime_minutes))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+    backfill_candidates.truncate(60);
+
+    let mut bf_handles = Vec::with_capacity(backfill_candidates.len());
+    for (key, appid, prev_unlocked, prev_total) in backfill_candidates {
+        let sem = Arc::clone(&semaphore);
+        let c = client.clone();
+        let k = api_key.clone();
+        let sid = steam_id.clone();
+        bf_handles.push(tokio::spawn(async move {
+            let _permit = sem.acquire_owned().await.ok()?;
+            let (schema, player_opt) = fetch_schema_and_player_with_retry(&c, &k, &sid, appid).await;
+            let trophies = match player_opt {
+                Some(player_achs) => {
+                    let built = build_trophies_from_steam(&schema, &player_achs);
+                    (!built.is_empty()).then_some(built)
+                }
+                None if !schema.is_empty() && ((prev_total > 0 && prev_unlocked >= prev_total) || prev_unlocked == 0) => {
+                    let all_unlocked = prev_total > 0 && prev_unlocked >= prev_total;
+                    let built = build_uniform_schema_trophies(&schema, all_unlocked);
+                    (!built.is_empty()).then_some(built)
+                }
+                None => None,
+            };
+            Some((key, trophies))
+        }));
+    }
+
+    let mut backfilled_manifests = 0usize;
+    for h in bf_handles {
+        if let Ok(Some((key, Some(trophies)))) = h.await {
+            if let Some(entry) = db_to_save.games.get_mut(&key) {
+                let total = entry.total.max(trophies.len() as u32);
+                let unlocked = entry
+                    .unlocked
+                    .max(trophies.iter().filter(|t| t.unlocked).count() as u32)
+                    .min(total);
+                entry.trophies = trophies;
+                entry.total = total;
+                entry.unlocked = unlocked;
+                entry.pct = (unlocked * 100).checked_div(total).unwrap_or(0);
+                entry.platinum = total > 0 && unlocked == total;
+                backfilled_manifests += 1;
+            }
+        }
+    }
+    let games_with_trophies = games_with_trophies + backfilled_manifests;
 
     db_to_save.preferences.steam_id = Some(steam_id.clone());
     if let Some(ref persona) = persona_name {

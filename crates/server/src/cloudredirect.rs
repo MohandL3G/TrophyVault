@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, HOST};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

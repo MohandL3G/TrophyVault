@@ -3,8 +3,8 @@
 use crate::data::{AchievementsData, GameItem};
 use crate::icons::*;
 use resvg::tiny_skia;
+use resvg::usvg::{self, fontdb};
 use std::sync::{Arc, OnceLock};
-use usvg::fontdb;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PassportTheme {
@@ -530,9 +530,14 @@ pub fn get_font_db() -> Arc<fontdb::Database> {
 pub fn render_svg_to_pixmap(svg_str: &str, width: u32, height: u32) -> Result<tiny_skia::Pixmap, String> {
     let mut opt = usvg::Options::default();
     opt.font_family = "sans-serif".to_string();
-    opt.fontdb = get_font_db();
 
-    let tree = usvg::Tree::from_str(svg_str, &opt)
+    let font_resolver = usvg::FontdbResolver::new(get_font_db);
+    let resolvers = usvg::Resolvers {
+        font: &font_resolver,
+        ..Default::default()
+    };
+
+    let tree = usvg::Tree::from_str(svg_str, &opt, &resolvers)
         .map_err(|e| format!("Failed to parse SVG: {}", e))?;
 
     let mut pixmap = tiny_skia::Pixmap::new(width, height)

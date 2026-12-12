@@ -9,6 +9,11 @@ updates:
     commit-message:
       prefix: "chore(deps)"
     groups:
+      rustcrypto:
+        patterns:
+          - "hmac"
+          - "sha2"
+          - "digest"
       cargo-minor-patch:
         applies-to: version-updates
         patterns:

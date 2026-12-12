@@ -8,7 +8,7 @@ license = "MIT"
 
 [dependencies]
 trophyvault-core = { path = "../core" }
-axum = { version = "0.7", features = ["macros"] }
+axum = { version = "0.8", features = ["macros"] }
 tokio = { version = "1", features = ["full"] }
 tower-http = { version = "0.7", features = ["cors", "fs", "trace"] }
 serde = { version = "1.0", features = ["derive"] }

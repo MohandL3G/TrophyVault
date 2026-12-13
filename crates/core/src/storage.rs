@@ -884,6 +884,36 @@ pub fn database_to_achievements_data(db: &LibraryDatabase) -> AchievementsData {
     }
 }
 
+fn http_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(15)))
+        .http_status_as_error(false)
+        .build()
+        .into()
+}
+
+fn handle_post_response(
+    response: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+) -> Result<String, String> {
+    match response {
+        Ok(mut resp) => {
+            let status = resp.status();
+            let code = status.as_u16();
+            if status.is_success() {
+                let body = resp.body_mut().read_to_string().unwrap_or_default();
+                Ok(format!("HTTP {}: {}", code, body))
+            } else {
+                let body = resp
+                    .body_mut()
+                    .read_to_string()
+                    .unwrap_or_else(|_| "Unknown error".to_string());
+                Err(format!("Server returned HTTP {}: {}", code, body))
+            }
+        }
+        Err(err) => Err(format!("Connection error: {}", err)),
+    }
+}
+
 /// Sends the local database to the remote TrophyVault server via POST `/api/sync?mode={update|full}`.
 pub fn sync_to_remote_with_mode(
     db: &LibraryDatabase,
@@ -901,26 +931,13 @@ pub fn sync_to_remote_with_mode(
     let base_sync_url = settings.formatted_api_url()?;
     let url = format!("{}?mode={}", base_sync_url, mode_param);
 
-    let response = ureq::post(&url)
-        .set("Authorization", &format!("Bearer {}", settings.api_key.trim()))
-        .set("Content-Type", "application/json")
-        .timeout(std::time::Duration::from_secs(15))
+    let response = http_agent()
+        .post(&url)
+        .header("Authorization", &format!("Bearer {}", settings.api_key.trim()))
+        .content_type("application/json")
         .send_json(db);
 
-    match response {
-        Ok(resp) => {
-            let status = resp.status();
-            let body = resp.into_string().unwrap_or_default();
-            Ok(format!("HTTP {}: {}", status, body))
-        }
-        Err(ureq::Error::Status(code, resp)) => {
-            let body = resp.into_string().unwrap_or_else(|_| "Unknown error".to_string());
-            Err(format!("Server returned HTTP {}: {}", code, body))
-        }
-        Err(ureq::Error::Transport(err)) => {
-            Err(format!("Connection error: {}", err))
-        }
-    }
+    handle_post_response(response)
 }
 
 /// Sends the local database to the remote TrophyVault server via POST `/api/sync`.
@@ -938,26 +955,13 @@ pub fn purge_remote_database(settings: &SyncSettings) -> Result<String, String> 
     let base_url = settings.formatted_base_url()?;
     let url = format!("{}/api/purge", base_url);
 
-    let response = ureq::post(&url)
-        .set("Authorization", &format!("Bearer {}", settings.api_key.trim()))
-        .set("Content-Type", "application/json")
-        .timeout(std::time::Duration::from_secs(15))
-        .send_string("{}");
+    let response = http_agent()
+        .post(&url)
+        .header("Authorization", &format!("Bearer {}", settings.api_key.trim()))
+        .content_type("application/json")
+        .send("{}");
 
-    match response {
-        Ok(resp) => {
-            let status = resp.status();
-            let body = resp.into_string().unwrap_or_default();
-            Ok(format!("HTTP {}: {}", status, body))
-        }
-        Err(ureq::Error::Status(code, resp)) => {
-            let body = resp.into_string().unwrap_or_else(|_| "Unknown error".to_string());
-            Err(format!("Server returned HTTP {}: {}", code, body))
-        }
-        Err(ureq::Error::Transport(err)) => {
-            Err(format!("Connection error: {}", err))
-        }
-    }
+    handle_post_response(response)
 }
 
 /// Loads or creates the database for the currently active Steam user account.
@@ -1001,24 +1005,30 @@ impl LibraryDatabase {
             format!("{}/api/games", base_url)
         };
 
-        let mut req = ureq::get(&url).timeout(std::time::Duration::from_secs(15));
+        let agent = http_agent();
+        let mut req = agent.get(&url);
         if let Some(t) = token {
             let trimmed = t.trim();
             if !trimmed.is_empty() {
-                req = req.set("Authorization", &format!("Bearer {}", trimmed));
+                req = req.header("Authorization", &format!("Bearer {}", trimmed));
             }
         }
 
-        let resp = req.call().map_err(|e| match e {
-            ureq::Error::Status(401, _) => {
-                StorageError::Unauthorized("Unauthorized: Invalid token".to_string())
-            }
-            ureq::Error::Status(code, r) => {
-                let msg = r.into_string().unwrap_or_default();
-                StorageError::Network(format!("HTTP {}: {}", code, msg))
-            }
-            ureq::Error::Transport(err) => StorageError::Network(format!("Connection error: {}", err)),
-        })?;
+        let mut resp = req
+            .call()
+            .map_err(|err| StorageError::Network(format!("Connection error: {}", err)))?;
+
+        let status = resp.status();
+        let code = status.as_u16();
+        if code == 401 {
+            return Err(StorageError::Unauthorized(
+                "Unauthorized: Invalid token".to_string(),
+            ));
+        }
+        if !status.is_success() {
+            let msg = resp.body_mut().read_to_string().unwrap_or_default();
+            return Err(StorageError::Network(format!("HTTP {}: {}", code, msg)));
+        }
 
         #[derive(Deserialize)]
         struct RemoteGameItem {
@@ -1048,8 +1058,10 @@ impl LibraryDatabase {
             trophies: Option<Vec<SavedTrophy>>,
         }
 
-        let remote_games: Vec<RemoteGameItem> =
-            resp.into_json().map_err(|e| StorageError::Json(e.to_string()))?;
+        let remote_games: Vec<RemoteGameItem> = resp
+            .body_mut()
+            .read_json()
+            .map_err(|e| StorageError::Json(e.to_string()))?;
         let now = current_timestamp();
         let mut restored_count = 0;
 
@@ -1278,7 +1290,7 @@ mod tests {
 
                 let req_str = String::from_utf8_lossy(&request);
                 assert!(req_str.contains("POST /api/sync"));
-                assert!(req_str.contains("Authorization: Bearer test-secret"));
+                assert!(req_str.to_ascii_lowercase().contains("authorization: bearer test-secret"));
 
                 let response = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n{\"status\":\"ok\"}";
                 let _ = stream.write_all(response.as_bytes());
@@ -1365,7 +1377,7 @@ mod tests {
 
                     let req_str = String::from_utf8_lossy(&request);
                     assert!(req_str.contains("POST /api/sync?mode="));
-                    assert!(req_str.contains("Authorization: Bearer test-secret"));
+                    assert!(req_str.to_ascii_lowercase().contains("authorization: bearer test-secret"));
 
                     let response = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n{\"status\":\"ok\"}";
                     let _ = stream.write_all(response.as_bytes());
@@ -1428,7 +1440,7 @@ mod tests {
 
                 let req_str = String::from_utf8_lossy(&request);
                 assert!(req_str.contains("POST /api/purge"));
-                assert!(req_str.contains("Authorization: Bearer purge-secret"));
+                assert!(req_str.to_ascii_lowercase().contains("authorization: bearer purge-secret"));
 
                 let response = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n{\"purged\":true}";
                 let _ = stream.write_all(response.as_bytes());
@@ -1497,7 +1509,7 @@ mod tests {
 
                 let req_str = String::from_utf8_lossy(&request);
                 assert!(req_str.contains("GET /api/games"));
-                assert!(req_str.contains("Authorization: Bearer test-token"));
+                assert!(req_str.to_ascii_lowercase().contains("authorization: bearer test-token"));
 
                 let response_body = r#"[
                     {

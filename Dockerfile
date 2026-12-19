@@ -30,11 +30,18 @@ WORKDIR /app
 # Copy compiled binary from builder stage
 COPY --from=builder /usr/src/trophyvault/target/release/trophyvault-server /usr/local/bin/trophyvault-server
 
-# Ensure data and static directories exist
-RUN mkdir -p /data /app/static
+# Create dedicated non-root user and ensure data and static directories exist
+RUN groupadd --system --gid 10001 trophyvault \
+    && useradd --system --uid 10001 --gid 10001 --home-dir /app --shell /usr/sbin/nologin trophyvault \
+    && mkdir -p /data /app/static
 
 # Copy static web assets
 COPY crates/server/static /app/static
+
+RUN chown -R 10001:10001 /data /app
+
+# Switch to non-root user
+USER 10001:10001
 
 # Expose web server port
 EXPOSE 5050
@@ -45,5 +52,8 @@ ENV PORT=5050 \
     AVATAR_PATH=/data/avatar.png \
     STEAM_ID=76561198423209668 \
     STEAM_SYNC_COOLDOWN_SECS=300
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD ["/usr/local/bin/trophyvault-server", "--healthcheck"]
 
 ENTRYPOINT ["/usr/local/bin/trophyvault-server"]

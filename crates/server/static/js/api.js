@@ -97,13 +97,19 @@ export class TrophyVaultApi {
   }
 
   /**
-   * Fetch sanitized server settings and Steam sync status
+   * Fetch sanitized server settings and Steam sync status.
+   * When an admin password is provided, includes unredacted CloudRedirect settings
+   * and detailed sync error messages.
    */
-  async getSettings() {
+  async getSettings(password = '') {
     try {
+      const headers = { 'Accept': 'application/json' };
+      if (password) {
+        headers['X-Admin-Password'] = password;
+      }
       const res = await fetch(`${this.baseUrl}/api/settings`, {
         cache: 'no-store',
-        headers: { 'Accept': 'application/json' }
+        headers
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return await res.json();
@@ -253,11 +259,26 @@ export function normalizePlatform(platform = '', source = '') {
 }
 
 /**
+ * Allow only safe http:// or https:// URLs (blocks javascript:, data:, vbscript:).
+ */
+export function sanitizeHttpUrl(raw = '') {
+  if (!raw || typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.href;
+    }
+  } catch (_) {}
+  return '';
+}
+
+/**
  * Generate fallback SVG data URL banner for games without store headers
  */
 export function generateFallbackBanner(title = 'Game', platform = 'PC') {
-  const safeTitle = (title || 'Game').replace(/[<>&"]/g, '');
-  const safePlatform = (platform || 'PC').replace(/[<>&"]/g, '');
+  const safeTitle = (title || 'Game').replace(/[<>&"']/g, '');
+  const safePlatform = (platform || 'PC').replace(/[<>&"']/g, '');
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="460" height="215" viewBox="0 0 460 215">
     <defs>
       <linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%">

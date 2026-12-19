@@ -385,6 +385,7 @@ pub struct AppState {
     pub last_cloudredirect_sync_message: Option<String>,
     pub cloudredirect_sync_in_progress: Arc<AtomicBool>,
     pub cloudredirect_sync_lock: Arc<tokio::sync::Mutex<()>>,
+    pub auth_rate_limiter: Arc<crate::security::AuthRateLimiter>,
 }
 
 pub type SharedState = Arc<RwLock<AppState>>;
@@ -411,6 +412,20 @@ impl AppState {
 
         let mut conn = open_or_create_db(&db_path)
             .unwrap_or_else(|e| panic!("Failed to open or create SQLite DB at {}: {}", db_path.display(), e));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for suffix in ["", "-wal", "-shm"] {
+                let p = if suffix.is_empty() {
+                    db_path.clone()
+                } else {
+                    PathBuf::from(format!("{}{}", db_path.display(), suffix))
+                };
+                if p.exists() {
+                    let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+                }
+            }
+        }
         let (database, last_modified) = Self::load_initial_db(&mut conn, &db_path);
         let meta = get_all_metadata(&conn).unwrap_or_default();
 
@@ -501,6 +516,7 @@ impl AppState {
             last_cloudredirect_sync_message,
             cloudredirect_sync_in_progress: Arc::new(AtomicBool::new(false)),
             cloudredirect_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
+            auth_rate_limiter: Arc::new(crate::security::AuthRateLimiter::new()),
         }
     }
 
@@ -538,6 +554,7 @@ impl AppState {
             last_cloudredirect_sync_message: None,
             cloudredirect_sync_in_progress: Arc::new(AtomicBool::new(false)),
             cloudredirect_sync_lock: Arc::new(tokio::sync::Mutex::new(())),
+            auth_rate_limiter: Arc::new(crate::security::AuthRateLimiter::new()),
         }
     }
 
@@ -799,9 +816,10 @@ impl AppState {
             .get(axum::http::header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
         {
-            if auth_header.starts_with("Bearer ") {
-                let token = auth_header.trim_start_matches("Bearer ").trim();
-                if !token.is_empty() && token == self.admin_password {
+            if let Some(rest) = auth_header.strip_prefix("Bearer ") {
+                let token = rest.trim();
+                if !token.is_empty() && crate::security::constant_time_eq(token, &self.admin_password)
+                {
                     return true;
                 }
             }
@@ -813,7 +831,7 @@ impl AppState {
             .and_then(|v| v.to_str().ok())
         {
             let pass = admin_hdr.trim();
-            if !pass.is_empty() && pass == self.admin_password {
+            if !pass.is_empty() && crate::security::constant_time_eq(pass, &self.admin_password) {
                 return true;
             }
         }
@@ -829,13 +847,16 @@ impl AppState {
             .get(axum::http::header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
         {
-            if auth_header.starts_with("Bearer ") {
-                let token = auth_header.trim_start_matches("Bearer ").trim();
-                if !token.is_empty()
-                    && ((!self.api_key.is_empty() && token == self.api_key)
-                        || (!self.admin_password.is_empty() && token == self.admin_password))
-                {
-                    return true;
+            if let Some(rest) = auth_header.strip_prefix("Bearer ") {
+                let token = rest.trim();
+                if !token.is_empty() {
+                    let api_match = !self.api_key.is_empty()
+                        && crate::security::constant_time_eq(token, &self.api_key);
+                    let admin_match = !self.admin_password.is_empty()
+                        && crate::security::constant_time_eq(token, &self.admin_password);
+                    if api_match || admin_match {
+                        return true;
+                    }
                 }
             }
         }
@@ -846,11 +867,14 @@ impl AppState {
             .and_then(|v| v.to_str().ok())
         {
             let pass = admin_hdr.trim();
-            if !pass.is_empty()
-                && ((!self.admin_password.is_empty() && pass == self.admin_password)
-                    || (!self.api_key.is_empty() && pass == self.api_key))
-            {
-                return true;
+            if !pass.is_empty() {
+                let admin_match = !self.admin_password.is_empty()
+                    && crate::security::constant_time_eq(pass, &self.admin_password);
+                let api_match = !self.api_key.is_empty()
+                    && crate::security::constant_time_eq(pass, &self.api_key);
+                if admin_match || api_match {
+                    return true;
+                }
             }
         }
 

@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Query, State},
+    extract::{ConnectInfo, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
@@ -7,6 +7,7 @@ use axum::{
     },
     Json,
 };
+use std::net::SocketAddr;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::hash_map::DefaultHasher;
@@ -24,6 +25,11 @@ use std::sync::atomic::Ordering;
 use crate::badge::generate_badge_svg;
 use crate::cloudredirect::{run_cloudredirect_sync, CloudRedirectSyncOutcome};
 use crate::recomplauncher::{run_recomplauncher_sync, RecompLauncherSyncOutcome};
+use crate::security::{
+    constant_time_eq, extract_client_key, sanitize_public_sync_message, truncate_chars,
+    validate_http_url, validate_image_magic_bytes, validate_numeric_id, validate_s3_bucket,
+    validate_s3_endpoint,
+};
 use crate::state::{current_timestamp, SharedState};
 use crate::steam::{run_steam_sync, SteamSyncOutcome};
 
@@ -231,6 +237,86 @@ pub async fn health_handler() -> Json<serde_json::Value> {
     }))
 }
 
+fn auth_error_response(status: StatusCode, msg: &str) -> (StatusCode, Json<serde_json::Value>) {
+    (
+        status,
+        Json(json!({
+            "status": "error",
+            "message": msg
+        })),
+    )
+}
+
+async fn check_rate_limit(
+    state: &SharedState,
+    client_key: &str,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let guard = state.read().await;
+    if let Some(retry_after) = guard.auth_rate_limiter.check_blocked(client_key) {
+        tracing::warn!(
+            "Rate-limited auth attempt from client '{}' (retry after {}s)",
+            client_key,
+            retry_after
+        );
+        return Err(auth_error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            &format!(
+                "Too many failed authentication attempts. Retry after {} seconds.",
+                retry_after
+            ),
+        ));
+    }
+    Ok(())
+}
+
+async fn require_admin_password(
+    state: &SharedState,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    endpoint: &str,
+    err_msg: &str,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let client_key = extract_client_key(headers, peer);
+    check_rate_limit(state, &client_key).await?;
+
+    let guard = state.read().await;
+    if !guard.is_admin_password_authorized(headers) {
+        guard.auth_rate_limiter.record_failure(&client_key);
+        tracing::warn!(
+            "Unauthorized admin password attempt on {} from '{}'",
+            endpoint,
+            client_key
+        );
+        return Err(auth_error_response(StatusCode::UNAUTHORIZED, err_msg));
+    }
+    guard.auth_rate_limiter.record_success(&client_key);
+    Ok(())
+}
+
+async fn require_admin_or_api_key(
+    state: &SharedState,
+    headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    endpoint: &str,
+    err_msg: &str,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let client_key = extract_client_key(headers, peer);
+    check_rate_limit(state, &client_key).await?;
+
+    let guard = state.read().await;
+    if !guard.is_admin_authorized(headers) {
+        guard.auth_rate_limiter.record_failure(&client_key);
+        tracing::warn!(
+            "Unauthorized admin/API attempt on {} from '{}'",
+            endpoint,
+            client_key
+        );
+        return Err(auth_error_response(StatusCode::UNAUTHORIZED, err_msg));
+    }
+    guard.auth_rate_limiter.record_success(&client_key);
+    Ok(())
+}
+
 /// POST /api/sync
 ///
 /// Synchronizes library database from desktop app to web server.
@@ -240,33 +326,40 @@ pub async fn sync_handler(
     State(state): State<SharedState>,
     Query(query): Query<SyncQuery>,
     headers: HeaderMap,
+    peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
     Json(payload): Json<LibraryDatabase>,
 ) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
-    // 1. Validate Authorization header
+    // 1. Rate-limit check & validate Authorization header in constant time
+    let peer_addr = peer.map(|axum::extract::Extension(ConnectInfo(addr))| addr);
+    let client_key = extract_client_key(&headers, peer_addr);
+    check_rate_limit(&state, &client_key).await?;
+
     let auth_header = headers
         .get(header::AUTHORIZATION)
         .and_then(|val| val.to_str().ok());
 
-    let is_authorized = match auth_header {
-        Some(val) if val.starts_with("Bearer ") => {
-            let token = val.trim_start_matches("Bearer ").trim();
-            let current_state = state.read().await;
-            !token.is_empty()
-                && !current_state.api_key.is_empty()
-                && token == current_state.api_key
+    let is_authorized = {
+        let current_state = state.read().await;
+        match auth_header.and_then(|v| v.strip_prefix("Bearer ")) {
+            Some(rest) => {
+                let token = rest.trim();
+                !token.is_empty()
+                    && !current_state.api_key.is_empty()
+                    && constant_time_eq(token, &current_state.api_key)
+            }
+            None => false,
         }
-        _ => false,
     };
 
     if !is_authorized {
-        return Err((
+        state.read().await.auth_rate_limiter.record_failure(&client_key);
+        tracing::warn!("Unauthorized Bearer attempt on /api/sync from '{}'", client_key);
+        return Err(auth_error_response(
             StatusCode::UNAUTHORIZED,
-            Json(json!({
-                "status": "error",
-                "message": "Unauthorized: Invalid or missing Bearer token"
-            })),
+            "Unauthorized: Invalid or missing Bearer token",
         ));
     }
+    state.read().await.auth_rate_limiter.record_success(&client_key);
 
     let is_full_sync = query
         .mode
@@ -345,7 +438,7 @@ pub async fn sync_handler(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({
                     "status": "error",
-                    "message": format!("Disk write failure: {}", e)
+                    "message": "Internal server error while saving database"
                 })),
             ));
         }
@@ -389,18 +482,19 @@ pub async fn sync_handler(
 pub async fn purge_handler(
     State(state): State<SharedState>,
     headers: HeaderMap,
+    peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
 ) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
-    let current_state = state.read().await;
-    if !current_state.is_admin_authorized(&headers) {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            Json(json!({
-                "status": "error",
-                "message": "Unauthorized: Invalid or missing admin credentials"
-            })),
-        ));
-    }
+    let peer_addr = peer.map(|axum::extract::Extension(ConnectInfo(addr))| addr);
+    require_admin_or_api_key(
+        &state,
+        &headers,
+        peer_addr,
+        "/api/purge",
+        "Unauthorized: Invalid or missing admin credentials",
+    )
+    .await?;
 
+    let current_state = state.read().await;
     let mut db_to_save = current_state.database.clone();
     drop(current_state);
 
@@ -416,7 +510,7 @@ pub async fn purge_handler(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({
                     "status": "error",
-                    "message": format!("Disk write failure: {}", e)
+                    "message": "Internal server error while saving database"
                 })),
             ));
         }
@@ -481,14 +575,22 @@ pub async fn passport_handler(
     let requested_appid = query.appid.as_deref();
 
     let default_username = current_state.effective_username();
-    let username_override = query.username.as_deref().unwrap_or(&default_username);
+    let username_override = query
+        .username
+        .as_deref()
+        .map(|s| truncate_chars(s.trim(), 64))
+        .unwrap_or(&default_username);
     let slogan = current_state.effective_slogan();
     let default_title = if !slogan.is_empty() {
         slogan.as_str()
     } else {
         db.preferences.title_line.as_str()
     };
-    let title_override = query.title.as_deref().unwrap_or(default_title);
+    let title_override = query
+        .title
+        .as_deref()
+        .map(|s| truncate_chars(s.trim(), 128))
+        .unwrap_or(default_title);
 
     // Determine if single game passport is requested
     let mut selected_game = None;
@@ -543,7 +645,11 @@ pub async fn badge_handler(
     let mut achievements_data = database_to_achievements_data(&current_state.database);
 
     let default_uname = current_state.effective_username();
-    achievements_data.username = query.username.unwrap_or(default_uname);
+    achievements_data.username = query
+        .username
+        .as_deref()
+        .map(|s| truncate_chars(s.trim(), 64).to_string())
+        .unwrap_or(default_uname);
 
     let theme_str = query.theme.as_deref().unwrap_or("blue");
     let theme = PassportTheme::parse_theme(theme_str);
@@ -845,18 +951,18 @@ pub async fn get_avatar_handler(State(state): State<SharedState>) -> Response {
 pub async fn upload_avatar_handler(
     State(state): State<SharedState>,
     headers: HeaderMap,
+    peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
     body: axum::body::Bytes,
 ) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
-    let current_state = state.read().await;
-    if !current_state.is_admin_password_authorized(&headers) {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            Json(json!({
-                "status": "error",
-                "message": "Unauthorized: Invalid or missing admin password"
-            })),
-        ));
-    }
+    let peer_addr = peer.map(|axum::extract::Extension(ConnectInfo(addr))| addr);
+    require_admin_password(
+        &state,
+        &headers,
+        peer_addr,
+        "POST /api/avatar",
+        "Unauthorized: Invalid or missing admin password",
+    )
+    .await?;
 
     if body.is_empty() {
         return Err((
@@ -878,24 +984,39 @@ pub async fn upload_avatar_handler(
         ));
     }
 
-    if let Some(parent) = current_state.avatar_path.parent() {
+    if validate_image_magic_bytes(&body).is_none() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "status": "error",
+                "message": "Invalid image format: only PNG, JPEG, and WebP images are allowed"
+            })),
+        ));
+    }
+
+    let avatar_path = {
+        let current_state = state.read().await;
+        current_state.avatar_path.clone()
+    };
+
+    if let Some(parent) = avatar_path.parent() {
         if !parent.as_os_str().is_empty() {
             let _ = tokio::fs::create_dir_all(parent).await;
         }
     }
 
-    if let Err(e) = tokio::fs::write(&current_state.avatar_path, &body).await {
+    if let Err(e) = tokio::fs::write(&avatar_path, &body).await {
         tracing::error!("Failed to write avatar: {}", e);
         return Err((
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({
                 "status": "error",
-                "message": format!("Disk write failure: {}", e)
+                "message": "Internal server error while saving avatar"
             })),
         ));
     }
 
-    tracing::info!("Custom avatar saved to {}", current_state.avatar_path.display());
+    tracing::info!("Custom avatar saved to {}", avatar_path.display());
 
     Ok((
         StatusCode::OK,
@@ -913,26 +1034,31 @@ pub async fn upload_avatar_handler(
 pub async fn delete_avatar_handler(
     State(state): State<SharedState>,
     headers: HeaderMap,
+    peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
 ) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
-    let current_state = state.read().await;
-    if !current_state.is_admin_password_authorized(&headers) {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            Json(json!({
-                "status": "error",
-                "message": "Unauthorized: Invalid or missing admin password"
-            })),
-        ));
-    }
+    let peer_addr = peer.map(|axum::extract::Extension(ConnectInfo(addr))| addr);
+    require_admin_password(
+        &state,
+        &headers,
+        peer_addr,
+        "DELETE /api/avatar",
+        "Unauthorized: Invalid or missing admin password",
+    )
+    .await?;
 
-    if current_state.avatar_path.exists() {
-        if let Err(e) = tokio::fs::remove_file(&current_state.avatar_path).await {
+    let avatar_path = {
+        let current_state = state.read().await;
+        current_state.avatar_path.clone()
+    };
+
+    if avatar_path.exists() {
+        if let Err(e) = tokio::fs::remove_file(&avatar_path).await {
             tracing::error!("Failed to delete avatar: {}", e);
             return Err((
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({
                     "status": "error",
-                    "message": format!("Disk removal failure: {}", e)
+                    "message": "Internal server error while removing avatar"
                 })),
             ));
         }
@@ -965,24 +1091,24 @@ fn has_non_empty(value: Option<&str>) -> bool {
 async fn check_force_auth(
     state: &SharedState,
     headers: &HeaderMap,
+    peer: Option<SocketAddr>,
+    endpoint: &str,
     force: bool,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
     if force {
-        let guard = state.read().await;
-        if !guard.is_admin_authorized(headers) {
-            return Err((
-                StatusCode::UNAUTHORIZED,
-                Json(json!({
-                    "status": "error",
-                    "message": "Unauthorized: force=true requires admin authorization"
-                })),
-            ));
-        }
+        require_admin_or_api_key(
+            state,
+            headers,
+            peer,
+            endpoint,
+            "Unauthorized: force=true requires admin authorization",
+        )
+        .await?;
     }
     Ok(())
 }
 
-async fn build_settings_status(state: &SharedState) -> SettingsStatusResponse {
+async fn build_settings_status(state: &SharedState, include_admin_details: bool) -> SettingsStatusResponse {
     let guard = state.read().await;
     let now = current_timestamp();
     let api_key_configured = has_non_empty(guard.settings.steam_api_key.as_deref());
@@ -991,23 +1117,54 @@ async fn build_settings_status(state: &SharedState) -> SettingsStatusResponse {
         .recomplauncher_username
         .clone()
         .unwrap_or_default();
-    let cr_endpoint = guard
-        .settings
-        .cloudredirect_s3_endpoint
-        .clone()
-        .unwrap_or_default();
-    let cr_bucket = guard
-        .settings
-        .cloudredirect_s3_bucket
-        .clone()
-        .unwrap_or_default();
-    let cr_account_id = guard
-        .settings
-        .cloudredirect_account_id
-        .clone()
-        .unwrap_or_default();
+    let (cr_endpoint, cr_bucket, cr_account_id) = if include_admin_details {
+        (
+            guard
+                .settings
+                .cloudredirect_s3_endpoint
+                .clone()
+                .unwrap_or_default(),
+            guard
+                .settings
+                .cloudredirect_s3_bucket
+                .clone()
+                .unwrap_or_default(),
+            guard
+                .settings
+                .cloudredirect_account_id
+                .clone()
+                .unwrap_or_default(),
+        )
+    } else {
+        (String::new(), String::new(), String::new())
+    };
     let cr_access_configured = has_non_empty(guard.settings.cloudredirect_s3_access_key.as_deref());
     let cr_secret_configured = has_non_empty(guard.settings.cloudredirect_s3_secret_key.as_deref());
+
+    let steam_sync_msg = if include_admin_details {
+        guard.last_steam_sync_message.clone()
+    } else {
+        sanitize_public_sync_message(
+            guard.last_steam_sync_status.as_deref(),
+            guard.last_steam_sync_message.as_deref(),
+        )
+    };
+    let rl_sync_msg = if include_admin_details {
+        guard.last_recomplauncher_sync_message.clone()
+    } else {
+        sanitize_public_sync_message(
+            guard.last_recomplauncher_sync_status.as_deref(),
+            guard.last_recomplauncher_sync_message.as_deref(),
+        )
+    };
+    let cr_sync_msg = if include_admin_details {
+        guard.last_cloudredirect_sync_message.clone()
+    } else {
+        sanitize_public_sync_message(
+            guard.last_cloudredirect_sync_status.as_deref(),
+            guard.last_cloudredirect_sync_message.as_deref(),
+        )
+    };
 
     SettingsStatusResponse {
         profile: ProfileSettingsStatus {
@@ -1025,7 +1182,7 @@ async fn build_settings_status(state: &SharedState) -> SettingsStatusResponse {
             avatar_url: guard.steam_avatar_url.clone(),
             last_sync_at: guard.last_steam_sync_at,
             last_sync_status: guard.last_steam_sync_status.clone(),
-            last_sync_message: guard.last_steam_sync_message.clone(),
+            last_sync_message: steam_sync_msg,
             sync_in_progress: guard.sync_in_progress.load(Ordering::SeqCst),
             cooldown_remaining_secs: guard.cooldown_remaining_secs(now),
         },
@@ -1034,7 +1191,7 @@ async fn build_settings_status(state: &SharedState) -> SettingsStatusResponse {
             username: rl_username,
             last_sync_at: guard.last_recomplauncher_sync_at,
             last_sync_status: guard.last_recomplauncher_sync_status.clone(),
-            last_sync_message: guard.last_recomplauncher_sync_message.clone(),
+            last_sync_message: rl_sync_msg,
             sync_in_progress: guard.recomplauncher_sync_in_progress.load(Ordering::SeqCst),
             cooldown_remaining_secs: guard.recomplauncher_cooldown_remaining_secs(now),
         },
@@ -1047,7 +1204,7 @@ async fn build_settings_status(state: &SharedState) -> SettingsStatusResponse {
             secret_key_configured: cr_secret_configured,
             last_sync_at: guard.last_cloudredirect_sync_at,
             last_sync_status: guard.last_cloudredirect_sync_status.clone(),
-            last_sync_message: guard.last_cloudredirect_sync_message.clone(),
+            last_sync_message: cr_sync_msg,
             sync_in_progress: guard.cloudredirect_sync_in_progress.load(Ordering::SeqCst),
             cooldown_remaining_secs: guard.cloudredirect_cooldown_remaining_secs(now),
         },
@@ -1057,9 +1214,14 @@ async fn build_settings_status(state: &SharedState) -> SettingsStatusResponse {
 /// GET /api/settings
 ///
 /// Returns sanitized Website Settings status (Profile, Steam, RecompLauncher, CloudRedirect).
-/// Never exposes secret API or S3 keys.
-pub async fn get_settings_handler(State(state): State<SharedState>) -> Json<SettingsStatusResponse> {
-    Json(build_settings_status(&state).await)
+/// Never exposes secret API or S3 keys. Redacts internal CloudRedirect endpoint/bucket/account ID
+/// and sync error details unless the caller provides valid admin credentials.
+pub async fn get_settings_handler(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+) -> Json<SettingsStatusResponse> {
+    let is_admin = state.read().await.is_admin_password_authorized(&headers);
+    Json(build_settings_status(&state, is_admin).await)
 }
 
 /// PUT/POST /api/settings
@@ -1069,31 +1231,95 @@ pub async fn get_settings_handler(State(state): State<SharedState>) -> Json<Sett
 pub async fn update_settings_handler(
     State(state): State<SharedState>,
     headers: HeaderMap,
+    peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
     Json(payload): Json<UpdateSettingsRequest>,
 ) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
-    {
-        let guard = state.read().await;
-        if !guard.is_admin_password_authorized(&headers) {
-            return Err((
-                StatusCode::UNAUTHORIZED,
-                Json(json!({
-                    "status": "error",
-                    "message": "Unauthorized: Invalid or missing admin password"
-                })),
+    let peer_addr = peer.map(|axum::extract::Extension(ConnectInfo(addr))| addr);
+    require_admin_password(
+        &state,
+        &headers,
+        peer_addr,
+        "PUT /api/settings",
+        "Unauthorized: Invalid or missing admin password",
+    )
+    .await?;
+
+    if let Some(ref uname) = payload.username {
+        if uname.trim().chars().count() > 64 {
+            return Err(auth_error_response(
+                StatusCode::BAD_REQUEST,
+                "Invalid username: exceeds 64 characters",
             ));
         }
     }
-
-    if let Some(ref sid) = payload.steam_id {
-        let trimmed = sid.trim();
-        if trimmed.is_empty() || !trimmed.chars().all(|c| c.is_ascii_digit()) {
-            return Err((
+    if let Some(ref slogan) = payload.slogan {
+        if slogan.trim().chars().count() > 128 {
+            return Err(auth_error_response(
                 StatusCode::BAD_REQUEST,
-                Json(json!({
-                    "status": "error",
-                    "message": "Invalid Steam ID: must be a numeric SteamID64"
-                })),
+                "Invalid slogan: exceeds 128 characters",
             ));
+        }
+    }
+    if let Some(ref url) = payload.steam_profile_url {
+        let trimmed = url.trim();
+        if !trimmed.is_empty() {
+            if let Err(msg) = validate_http_url(trimmed) {
+                return Err(auth_error_response(
+                    StatusCode::BAD_REQUEST,
+                    &format!("Invalid Steam profile URL: {}", msg),
+                ));
+            }
+        }
+    }
+    if let Some(ref url) = payload.recomplauncher_profile_url {
+        let trimmed = url.trim();
+        if !trimmed.is_empty() {
+            if let Err(msg) = validate_http_url(trimmed) {
+                return Err(auth_error_response(
+                    StatusCode::BAD_REQUEST,
+                    &format!("Invalid RecompLauncher profile URL: {}", msg),
+                ));
+            }
+        }
+    }
+    if let Some(ref sid) = payload.steam_id {
+        if let Err(msg) = validate_numeric_id(sid, "Steam ID") {
+            return Err(auth_error_response(
+                StatusCode::BAD_REQUEST,
+                &format!("{} (must be a numeric SteamID64)", msg),
+            ));
+        }
+    }
+    if let Some(cooldown) = payload.steam_sync_cooldown_secs {
+        if cooldown > 86_400 {
+            return Err(auth_error_response(
+                StatusCode::BAD_REQUEST,
+                "Invalid cooldown: must be 86400 seconds (24h) or less",
+            ));
+        }
+    }
+    if let Some(ref endpoint) = payload.cloudredirect_s3_endpoint {
+        let trimmed = endpoint.trim();
+        if !trimmed.is_empty() {
+            if let Err(msg) = validate_s3_endpoint(trimmed) {
+                return Err(auth_error_response(StatusCode::BAD_REQUEST, &msg));
+            }
+        }
+    }
+    if let Some(ref bucket) = payload.cloudredirect_s3_bucket {
+        let trimmed = bucket.trim();
+        if !trimmed.is_empty() {
+            if let Err(msg) = validate_s3_bucket(trimmed) {
+                return Err(auth_error_response(StatusCode::BAD_REQUEST, &msg));
+            }
+        }
+    }
+    if let Some(ref acc) = payload.cloudredirect_account_id {
+        let trimmed = acc.trim();
+        if !trimmed.is_empty() {
+            if let Err(msg) = validate_numeric_id(trimmed, "CloudRedirect account ID") {
+                return Err(auth_error_response(StatusCode::BAD_REQUEST, &msg));
+            }
         }
     }
 
@@ -1171,7 +1397,7 @@ pub async fn update_settings_handler(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({
                     "status": "error",
-                    "message": format!("Failed to persist settings: {}", e)
+                    "message": "Internal server error while persisting settings"
                 })),
             ));
         }
@@ -1179,7 +1405,7 @@ pub async fn update_settings_handler(
         guard.broadcast_update();
     }
 
-    let status = build_settings_status(&state).await;
+    let status = build_settings_status(&state, true).await;
     Ok((StatusCode::OK, Json(status)).into_response())
 }
 
@@ -1237,10 +1463,12 @@ pub async fn sync_recomplauncher_handler(
     State(state): State<SharedState>,
     Query(query): Query<SteamSyncQuery>,
     headers: HeaderMap,
+    peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
 ) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
     let force = query.force.unwrap_or(false);
     let wait = query.wait.unwrap_or(false);
-    check_force_auth(&state, &headers, force).await?;
+    let peer_addr = peer.map(|axum::extract::Extension(ConnectInfo(addr))| addr);
+    check_force_auth(&state, &headers, peer_addr, "/api/sync/recomplauncher", force).await?;
 
     {
         let guard = state.read().await;
@@ -1306,10 +1534,12 @@ pub async fn sync_cloudredirect_handler(
     State(state): State<SharedState>,
     Query(query): Query<SteamSyncQuery>,
     headers: HeaderMap,
+    peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
 ) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
     let force = query.force.unwrap_or(false);
     let wait = query.wait.unwrap_or(false);
-    check_force_auth(&state, &headers, force).await?;
+    let peer_addr = peer.map(|axum::extract::Extension(ConnectInfo(addr))| addr);
+    check_force_auth(&state, &headers, peer_addr, "/api/sync/cloudredirect", force).await?;
 
     {
         let guard = state.read().await;
@@ -1378,10 +1608,12 @@ pub async fn sync_steam_handler(
     State(state): State<SharedState>,
     Query(query): Query<SteamSyncQuery>,
     headers: HeaderMap,
+    peer: Option<axum::extract::Extension<ConnectInfo<SocketAddr>>>,
 ) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
     let force = query.force.unwrap_or(false);
     let wait = query.wait.unwrap_or(false);
-    check_force_auth(&state, &headers, force).await?;
+    let peer_addr = peer.map(|axum::extract::Extension(ConnectInfo(addr))| addr);
+    check_force_auth(&state, &headers, peer_addr, "/api/sync/steam", force).await?;
 
     // Trigger RecompLauncher & CloudRedirect sync in background alongside Steam sync if eligible
     maybe_spawn_background_syncs(&state, false, force).await;

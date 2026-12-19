@@ -3,22 +3,40 @@ pub mod cloudredirect;
 pub mod db;
 pub mod handlers;
 pub mod recomplauncher;
+pub mod security;
 pub mod state;
 pub mod steam;
 
 use axum::{
+    extract::{DefaultBodyLimit, Request},
     handler::HandlerWithoutStateExt,
-    http::{header, StatusCode},
+    http::{header, HeaderValue, Method, StatusCode},
+    middleware::{self, Next},
     response::IntoResponse,
     routing::{get, post},
     Router,
 };
 use std::path::PathBuf;
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::ServeDir;
 use tower_http::trace::TraceLayer;
 
 use crate::state::SharedState;
+
+const AVATAR_MAX_BODY_BYTES: usize = 5 * 1024 * 1024 + 1024;
+const CSP_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+
+/// Adds hardened HTTP security headers to every response.
+async fn security_headers_middleware(req: Request, next: Next) -> impl IntoResponse {
+    let mut res = next.run(req).await;
+    let headers = res.headers_mut();
+    headers.entry(header::X_CONTENT_TYPE_OPTIONS).or_insert(HeaderValue::from_static("nosniff"));
+    headers.entry(header::X_FRAME_OPTIONS).or_insert(HeaderValue::from_static("DENY"));
+    headers.entry(header::REFERRER_POLICY).or_insert(HeaderValue::from_static("strict-origin-when-cross-origin"));
+    headers.entry(header::HeaderName::from_static("permissions-policy")).or_insert(HeaderValue::from_static("camera=(), microphone=(), geolocation=()"));
+    headers.entry(header::CONTENT_SECURITY_POLICY).or_insert(HeaderValue::from_static(CSP_POLICY));
+    res
+}
 
 /// Fallback HTML response when static assets are not yet populated.
 async fn default_fallback() -> impl IntoResponse {
@@ -62,8 +80,33 @@ async fn default_fallback() -> impl IntoResponse {
 
 /// Creates the complete Axum router for the TrophyVault web server.
 pub fn create_app(state: SharedState, static_dir: PathBuf) -> Router {
-    let api_router = Router::new()
+    let public_cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods([Method::GET, Method::HEAD, Method::OPTIONS]);
+
+    let public_read_router = Router::new()
         .route("/api/health", get(handlers::health_handler))
+        .route("/api/passport.svg", get(handlers::passport_handler))
+        .route("/api/badge.svg", get(handlers::badge_handler))
+        .route("/api/stats", get(handlers::stats_handler))
+        .route("/api/games", get(handlers::games_handler))
+        .route("/api/games/{id}", get(handlers::single_game_handler))
+        .route("/api/games/{id}/trophies", get(handlers::game_trophies_handler))
+        .layer(public_cors.clone());
+
+    let avatar_router = Router::new()
+        .route(
+            "/api/avatar",
+            get(handlers::get_avatar_handler)
+                .layer(public_cors)
+                .post(handlers::upload_avatar_handler)
+                .delete(handlers::delete_avatar_handler),
+        )
+        .layer(DefaultBodyLimit::max(AVATAR_MAX_BODY_BYTES));
+
+    let api_router = Router::new()
+        .merge(public_read_router)
+        .merge(avatar_router)
         .route("/api/sync", post(handlers::sync_handler))
         .route("/api/sync/steam", post(handlers::sync_steam_handler))
         .route("/api/sync/recomplauncher", post(handlers::sync_recomplauncher_handler))
@@ -75,19 +118,7 @@ pub fn create_app(state: SharedState, static_dir: PathBuf) -> Router {
                 .post(handlers::update_settings_handler),
         )
         .route("/api/purge", post(handlers::purge_handler))
-        .route("/api/events", get(handlers::events_handler))
-        .route("/api/passport.svg", get(handlers::passport_handler))
-        .route("/api/badge.svg", get(handlers::badge_handler))
-        .route("/api/stats", get(handlers::stats_handler))
-        .route("/api/games", get(handlers::games_handler))
-        .route("/api/games/{id}", get(handlers::single_game_handler))
-        .route("/api/games/{id}/trophies", get(handlers::game_trophies_handler))
-        .route(
-            "/api/avatar",
-            get(handlers::get_avatar_handler)
-                .post(handlers::upload_avatar_handler)
-                .delete(handlers::delete_avatar_handler),
-        );
+        .route("/api/events", get(handlers::events_handler));
 
     let serve_service = if static_dir.exists() {
         ServeDir::new(&static_dir).fallback(default_fallback.into_service())
@@ -97,7 +128,7 @@ pub fn create_app(state: SharedState, static_dir: PathBuf) -> Router {
 
     api_router
         .fallback_service(serve_service)
-        .layer(CorsLayer::permissive())
+        .layer(middleware::from_fn(security_headers_middleware))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

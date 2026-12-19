@@ -18,6 +18,9 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 use trophyvault_core::storage::{LibraryDatabase, SavedGameEntry, SavedTrophy};
 
+use crate::security::{
+    scrub_url_secrets, validate_numeric_id, validate_s3_bucket, validate_s3_endpoint,
+};
 use crate::state::{current_timestamp, SharedState};
 use crate::steam::{build_trophies_from_steam, SteamClient};
 
@@ -160,24 +163,28 @@ impl CloudRedirectS3Client {
         access_key: impl Into<String>,
         secret_key: impl Into<String>,
     ) -> Result<Self, CloudRedirectError> {
-        let ep = endpoint.into().trim().trim_end_matches('/').to_string();
-        let bucket_clean = bucket.into().trim().trim_matches('/').to_string();
+        let ep = validate_s3_endpoint(&endpoint.into())
+            .map_err(CloudRedirectError::InvalidConfig)?;
+        let bucket_clean = validate_s3_bucket(&bucket.into())
+            .map_err(CloudRedirectError::InvalidConfig)?;
         let ak = access_key.into().trim().to_string();
         let sk = secret_key.into().trim().to_string();
 
-        if ep.is_empty() || bucket_clean.is_empty() || ak.is_empty() || sk.is_empty() {
+        if ak.is_empty() || sk.is_empty() {
             return Err(CloudRedirectError::InvalidConfig(
-                "CloudRedirect S3 endpoint, bucket, access key, and secret key are required"
-                    .to_string(),
+                "CloudRedirect S3 access key and secret key are required".to_string(),
             ));
         }
 
         let (host_header, base_path) = extract_host_and_prefix(&ep)?;
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(S3_REQUEST_TIMEOUT_SECS))
+            .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("TrophyVault/", env!("CARGO_PKG_VERSION")))
             .build()
-            .map_err(|e| CloudRedirectError::Http(e.to_string()))?;
+            .map_err(|e| {
+                CloudRedirectError::Http(scrub_url_secrets(&e.without_url().to_string()))
+            })?;
 
         Ok(Self {
             http,
@@ -274,7 +281,9 @@ impl CloudRedirectS3Client {
             .headers(headers)
             .send()
             .await
-            .map_err(|e| CloudRedirectError::Http(e.to_string()))?;
+            .map_err(|e| {
+                CloudRedirectError::Http(scrub_url_secrets(&e.without_url().to_string()))
+            })?;
 
         let status = resp.status();
         if status == reqwest::StatusCode::NOT_FOUND {
@@ -304,7 +313,9 @@ impl CloudRedirectS3Client {
         &self,
         account_id: &str,
     ) -> Result<HashMap<String, CloudRedirectMasterEntry>, CloudRedirectError> {
-        let key = format!("{}/0/stats.json", account_id.trim());
+        let clean_acc = validate_numeric_id(account_id, "account ID")
+            .map_err(CloudRedirectError::InvalidConfig)?;
+        let key = format!("{}/0/stats.json", clean_acc);
         let Some(bytes) = self.get_object_optional(&key).await? else {
             return Ok(HashMap::new());
         };
@@ -318,7 +329,9 @@ impl CloudRedirectS3Client {
         account_id: &str,
         appid: &str,
     ) -> Option<CloudRedirectGameStats> {
-        let key = format!("{}/{}/stats.json", account_id.trim(), appid.trim());
+        let clean_acc = validate_numeric_id(account_id, "account ID").ok()?;
+        let clean_app = validate_numeric_id(appid, "AppID").ok()?;
+        let key = format!("{}/{}/stats.json", clean_acc, clean_app);
         let bytes = self.get_object_optional(&key).await.ok().flatten()?;
         serde_json::from_slice(&bytes).ok()
     }
@@ -805,11 +818,19 @@ pub async fn run_cloudredirect_sync(state: SharedState, force: bool) -> CloudRed
     };
 
     let steam_client = SteamClient::new(steam_api_base).ok();
-    let store_http = reqwest::Client::builder()
+    let store_http = match reqwest::Client::builder()
         .timeout(Duration::from_secs(S3_REQUEST_TIMEOUT_SECS))
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("TrophyVault/", env!("CARGO_PKG_VERSION")))
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    {
+        Ok(c) => c,
+        Err(e) => {
+            let msg = scrub_url_secrets(&format!("HTTP client initialization failed: {}", e.without_url()));
+            record_cloudredirect_sync_failure(&state, &msg).await;
+            return CloudRedirectSyncOutcome::Failed { message: msg };
+        }
+    };
     let store_base = if store_base.trim().is_empty() {
         DEFAULT_STORE_API_BASE.to_string()
     } else {
@@ -948,9 +969,10 @@ pub async fn run_cloudredirect_sync(state: SharedState, force: bool) -> CloudRed
 }
 
 async fn record_cloudredirect_sync_failure(state: &SharedState, message: &str) {
+    let scrubbed = scrub_url_secrets(message);
     let mut write_guard = state.write().await;
     write_guard.last_cloudredirect_sync_status = Some("error".to_string());
-    write_guard.last_cloudredirect_sync_message = Some(message.to_string());
+    write_guard.last_cloudredirect_sync_message = Some(scrubbed);
     let _ = write_guard.persist_cloudredirect_sync_metadata();
 }
 

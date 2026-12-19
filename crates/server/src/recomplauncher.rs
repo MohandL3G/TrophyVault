@@ -12,6 +12,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use trophyvault_core::storage::{LibraryDatabase, SavedGameEntry};
 
+use crate::security::scrub_url_secrets;
 use crate::state::{current_timestamp, SharedState};
 
 const RECOMPLAUNCHER_TIMEOUT_SECS: u64 = 15;
@@ -162,7 +163,11 @@ fn resolve_media_url(raw: Option<&str>, base_url: &str) -> Option<String> {
         return None;
     }
     if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        return Some(trimmed.to_string());
+        return reqwest::Url::parse(trimmed).ok().map(|_| trimmed.to_string());
+    }
+    if trimmed.contains(':') {
+        // Reject unknown schemes such as javascript:, data:, vbscript:
+        return None;
     }
     let origin = if base_url.starts_with("http://") || base_url.starts_with("https://") {
         base_url.trim_end_matches('/')
@@ -304,9 +309,10 @@ impl RecompLauncherClient {
 
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(RECOMPLAUNCHER_TIMEOUT_SECS))
+            .redirect(reqwest::redirect::Policy::limited(3))
             .user_agent(concat!("TrophyVault/", env!("CARGO_PKG_VERSION")))
             .build()
-            .map_err(|e| RecompLauncherError::Http(e.to_string()))?;
+            .map_err(|e| RecompLauncherError::Http(scrub_url_secrets(&e.without_url().to_string())))?;
 
         Ok(Self {
             http,
@@ -334,7 +340,7 @@ impl RecompLauncherClient {
             .header(reqwest::header::ACCEPT, "application/json")
             .send()
             .await
-            .map_err(|e| RecompLauncherError::Http(e.to_string()))?;
+            .map_err(|e| RecompLauncherError::Http(scrub_url_secrets(&e.without_url().to_string())))?;
 
         let status = resp.status();
         if status == reqwest::StatusCode::NOT_FOUND {
@@ -650,9 +656,10 @@ pub async fn run_recomplauncher_sync(
 }
 
 async fn record_recomplauncher_sync_failure(state: &SharedState, message: &str) {
+    let scrubbed = scrub_url_secrets(message);
     let mut write_guard = state.write().await;
     write_guard.last_recomplauncher_sync_status = Some("error".to_string());
-    write_guard.last_recomplauncher_sync_message = Some(message.to_string());
+    write_guard.last_recomplauncher_sync_message = Some(scrubbed);
     let _ = write_guard.persist_recomplauncher_sync_metadata();
 }
 

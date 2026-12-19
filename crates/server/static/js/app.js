@@ -3,7 +3,7 @@
  * High-performance vanilla ES module dashboard for TrophyVault.
  */
 
-import { TrophyVaultApi, formatPlaytime, getOvrTier, normalizePlatform, generateFallbackBanner, cleanGameTitle } from './api.js';
+import { TrophyVaultApi, formatPlaytime, getOvrTier, normalizePlatform, generateFallbackBanner, cleanGameTitle, sanitizeHttpUrl } from './api.js';
 
 const PREFS_STORAGE_KEY = 'trophyvault_web_settings';
 
@@ -582,7 +582,7 @@ class TrophyVaultApp {
       ]);
 
       if (this.dom.appVersionBadge) {
-        const rawVer = health?.version ? String(health.version).trim() : '0.3.2';
+        const rawVer = health?.version ? String(health.version).trim() : '0.3.3';
         this.dom.appVersionBadge.textContent = rawVer.startsWith('v') ? rawVer : `v${rawVer}`;
       }
 
@@ -685,8 +685,10 @@ class TrophyVaultApp {
     if (this.dom.statPlaytime) this.dom.statPlaytime.textContent = formatPlaytime(playtimeMinutes);
 
     const links = stats.links || {};
-    if (this.dom.profileLinkSteam && links.steam_url) this.dom.profileLinkSteam.href = links.steam_url;
-    if (this.dom.profileLinkRecomp && links.recomplauncher_url) this.dom.profileLinkRecomp.href = links.recomplauncher_url;
+    const safeSteamUrl = sanitizeHttpUrl(links.steam_url);
+    const safeRecompUrl = sanitizeHttpUrl(links.recomplauncher_url);
+    if (this.dom.profileLinkSteam && safeSteamUrl) this.dom.profileLinkSteam.href = safeSteamUrl;
+    if (this.dom.profileLinkRecomp && safeRecompUrl) this.dom.profileLinkRecomp.href = safeRecompUrl;
   }
 
   /**
@@ -987,7 +989,8 @@ class TrophyVaultApp {
     const bannerUrl = this.getGameBannerUrl(game);
 
     if (this.dom.modalGameBanner) {
-      this.dom.modalGameBanner.style.backgroundImage = `url('${bannerUrl.replace(/'/g, '%27')}')`;
+      const safeCssUrl = bannerUrl.replace(/['"()\\\r\n]/g, (ch) => encodeURIComponent(ch));
+      this.dom.modalGameBanner.style.backgroundImage = `url('${safeCssUrl}')`;
     }
     if (this.dom.modalGamePlatform) {
       this.dom.modalGamePlatform.textContent = normalizePlatform(game.platform, game.source).toUpperCase();
@@ -1520,7 +1523,8 @@ class TrophyVaultApp {
    * Fetch and cache Settings status
    */
   async refreshSettingsStatus() {
-    const settings = await this.api.getSettings();
+    const cachedPass = sessionStorage.getItem('trophyvault_admin_pass') || '';
+    const settings = await this.api.getSettings(cachedPass);
     if (!settings) return null;
     this.settingsCache = settings;
 
@@ -1564,7 +1568,8 @@ class TrophyVaultApp {
     let ticks = 0;
     this.syncPollTimer = setInterval(async () => {
       ticks += 1;
-      const settings = await this.api.getSettings();
+      const cachedPass = sessionStorage.getItem('trophyvault_admin_pass') || '';
+      const settings = await this.api.getSettings(cachedPass);
       if (settings) {
         this.settingsCache = settings;
         const steamBusy = Boolean(settings.steam?.sync_in_progress);
@@ -1762,9 +1767,24 @@ class TrophyVaultApp {
         this.dom.rlSyncMetaText.textContent = `Last sync: ${lastAt}${msg}`;
       }
 
-      if (this.dom.settingsCrEndpoint) this.dom.settingsCrEndpoint.value = cr.endpoint || '';
-      if (this.dom.settingsCrBucket) this.dom.settingsCrBucket.value = cr.bucket || '';
-      if (this.dom.settingsCrAccountId) this.dom.settingsCrAccountId.value = cr.account_id || '';
+      if (this.dom.settingsCrEndpoint) {
+        this.dom.settingsCrEndpoint.value = cr.endpoint || '';
+        this.dom.settingsCrEndpoint.placeholder = (!cr.endpoint && cr.configured)
+          ? 'Hidden (enter Admin Password & reopen to view)'
+          : 'http://192.168.0.100:9000';
+      }
+      if (this.dom.settingsCrBucket) {
+        this.dom.settingsCrBucket.value = cr.bucket || '';
+        this.dom.settingsCrBucket.placeholder = (!cr.bucket && cr.configured)
+          ? 'Hidden (admin auth required)'
+          : 'cloudredirect';
+      }
+      if (this.dom.settingsCrAccountId) {
+        this.dom.settingsCrAccountId.value = cr.account_id || '';
+        this.dom.settingsCrAccountId.placeholder = (!cr.account_id && cr.configured)
+          ? 'Hidden (admin auth required)'
+          : '462943940';
+      }
       if (this.dom.settingsCrAccessKey) {
         this.dom.settingsCrAccessKey.value = '';
         this.dom.settingsCrAccessKey.placeholder = cr.access_key_configured

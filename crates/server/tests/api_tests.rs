@@ -126,7 +126,7 @@ async fn test_health_endpoint() {
     let body: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
     assert_eq!(body["status"], "ok");
     assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(body["version"], "0.3.2");
+    assert_eq!(body["version"], "0.3.3");
 }
 
 #[tokio::test]
@@ -2424,5 +2424,240 @@ async fn test_steam_backfills_missing_manifests_for_unowned_db_entries() {
     assert_eq!(trophies[0]["unlocked"], true);
     assert_eq!(trophies[0]["unlocked_time"], 1742000000);
     assert_eq!(trophies[1]["unlocked"], false);
+}
+
+#[tokio::test]
+async fn test_security_headers_and_cors_scoping() {
+    let (app, _temp, _key) = setup_test_app();
+
+    let stats_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/stats")
+                .method("GET")
+                .header(header::ORIGIN, "https://example.com")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stats_res.status(), StatusCode::OK);
+    let h = stats_res.headers();
+    assert_eq!(h.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");
+    assert_eq!(h.get(header::X_FRAME_OPTIONS).unwrap(), "DENY");
+    assert_eq!(h.get(header::REFERRER_POLICY).unwrap(), "strict-origin-when-cross-origin");
+    assert!(h.get(header::CONTENT_SECURITY_POLICY).is_some());
+    assert_eq!(h.get(header::ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(), "*");
+
+    let settings_res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/settings")
+                .method("PUT")
+                .header(header::ORIGIN, "https://evil.example")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(settings_res.status(), StatusCode::UNAUTHORIZED);
+    assert!(settings_res.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).is_none());
+}
+
+#[tokio::test]
+async fn test_settings_redaction_and_input_validation() {
+    let (app, _temp, _key) = setup_test_app();
+
+    // Reject javascript: profile URL
+    let bad_url = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/settings")
+                .method("PUT")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("X-Admin-Password", "admin-pass-123")
+                .body(Body::from(
+                    serde_json::json!({ "steam_profile_url": "javascript:alert(1)" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_url.status(), StatusCode::BAD_REQUEST);
+
+    // Reject cloud metadata SSRF endpoint
+    let bad_s3 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/settings")
+                .method("PUT")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("X-Admin-Password", "admin-pass-123")
+                .body(Body::from(
+                    serde_json::json!({
+                        "cloudredirect_s3_endpoint": "http://169.254.169.254/latest/meta-data"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_s3.status(), StatusCode::BAD_REQUEST);
+
+    // Reject bucket traversal
+    let bad_bucket = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/settings")
+                .method("PUT")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("X-Admin-Password", "admin-pass-123")
+                .body(Body::from(
+                    serde_json::json!({ "cloudredirect_s3_bucket": "../secrets" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_bucket.status(), StatusCode::BAD_REQUEST);
+
+    // Save valid LAN CloudRedirect settings
+    let ok_save = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/settings")
+                .method("PUT")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("X-Admin-Password", "admin-pass-123")
+                .body(Body::from(
+                    serde_json::json!({
+                        "cloudredirect_s3_endpoint": "http://192.168.0.100:9000",
+                        "cloudredirect_s3_bucket": "cloudredirect",
+                        "cloudredirect_account_id": "462943940",
+                        "cloudredirect_s3_access_key": "ak-test",
+                        "cloudredirect_s3_secret_key": "sk-test"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_save.status(), StatusCode::OK);
+
+    // Unauthenticated GET /api/settings redacts internal CloudRedirect details
+    let pub_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/settings")
+                .method("GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let pub_json: serde_json::Value =
+        serde_json::from_slice(&pub_res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(pub_json["cloudredirect"]["configured"], true);
+    assert_eq!(pub_json["cloudredirect"]["endpoint"], "");
+    assert_eq!(pub_json["cloudredirect"]["bucket"], "");
+    assert_eq!(pub_json["cloudredirect"]["account_id"], "");
+
+    // Admin-authenticated GET /api/settings returns endpoint/bucket/account_id
+    let admin_res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/settings")
+                .method("GET")
+                .header("X-Admin-Password", "admin-pass-123")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let admin_json: serde_json::Value =
+        serde_json::from_slice(&admin_res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(admin_json["cloudredirect"]["endpoint"], "http://192.168.0.100:9000");
+    assert_eq!(admin_json["cloudredirect"]["bucket"], "cloudredirect");
+    assert_eq!(admin_json["cloudredirect"]["account_id"], "462943940");
+}
+
+#[tokio::test]
+async fn test_avatar_rejects_non_image_bytes() {
+    let (app, _temp, _key) = setup_test_app();
+
+    let svg_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/avatar")
+                .method("POST")
+                .header("X-Admin-Password", "admin-pass-123")
+                .body(Body::from("<svg onload=alert(1)></svg>"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(svg_res.status(), StatusCode::BAD_REQUEST);
+
+    let png_bytes: Vec<u8> = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00];
+    let ok_res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/avatar")
+                .method("POST")
+                .header("X-Admin-Password", "admin-pass-123")
+                .body(Body::from(png_bytes))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_res.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_admin_auth_rate_limiting() {
+    let (app, _temp, _key) = setup_test_app();
+
+    for i in 0..10 {
+        let res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/settings")
+                    .method("PUT")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("X-Admin-Password", "wrong-password")
+                    .header("X-Real-IP", "203.0.113.42")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "attempt {}", i);
+    }
+
+    let blocked = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/settings")
+                .method("PUT")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("X-Admin-Password", "admin-pass-123")
+                .header("X-Real-IP", "203.0.113.42")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
 }
 

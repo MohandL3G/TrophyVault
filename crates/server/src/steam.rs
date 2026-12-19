@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 use trophyvault_core::storage::{LibraryDatabase, SavedGameEntry, SavedTrophy};
 
+use crate::security::{scrub_url_secrets, validate_numeric_id};
 use crate::state::{current_timestamp, SharedState};
 
 const STEAM_REQUEST_TIMEOUT_SECS: u64 = 15;
@@ -159,9 +160,10 @@ impl SteamClient {
     pub fn new(base_url: impl Into<String>) -> Result<Self, SteamApiError> {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(STEAM_REQUEST_TIMEOUT_SECS))
+            .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("TrophyVault/", env!("CARGO_PKG_VERSION")))
             .build()
-            .map_err(|e| SteamApiError::Http(e.to_string()))?;
+            .map_err(|e| SteamApiError::Http(scrub_url_secrets(&e.without_url().to_string())))?;
 
         let trimmed = base_url.into().trim().trim_end_matches('/').to_string();
         Ok(Self {
@@ -176,16 +178,18 @@ impl SteamClient {
         api_key: &str,
         steam_id: &str,
     ) -> Result<Option<SteamPlayerSummary>, SteamApiError> {
+        let clean_steam_id = validate_numeric_id(steam_id, "Steam ID")
+            .map_err(SteamApiError::InvalidConfig)?;
         let url = format!(
             "{}/ISteamUser/GetPlayerSummaries/v0002/?key={}&steamids={}&format=json",
-            self.base_url, api_key, steam_id
+            self.base_url, api_key, clean_steam_id
         );
         let resp = self
             .http
             .get(&url)
             .send()
             .await
-            .map_err(|e| SteamApiError::Http(e.to_string()))?;
+            .map_err(|e| SteamApiError::Http(scrub_url_secrets(&e.without_url().to_string())))?;
 
         if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
             return Err(SteamApiError::RateLimited);
@@ -210,16 +214,18 @@ impl SteamClient {
         api_key: &str,
         steam_id: &str,
     ) -> Result<Vec<SteamOwnedGame>, SteamApiError> {
+        let clean_steam_id = validate_numeric_id(steam_id, "Steam ID")
+            .map_err(SteamApiError::InvalidConfig)?;
         let url = format!(
             "{}/IPlayerService/GetOwnedGames/v0001/?key={}&steamid={}&include_appinfo=1&include_played_free_games=1&format=json",
-            self.base_url, api_key, steam_id
+            self.base_url, api_key, clean_steam_id
         );
         let resp = self
             .http
             .get(&url)
             .send()
             .await
-            .map_err(|e| SteamApiError::Http(e.to_string()))?;
+            .map_err(|e| SteamApiError::Http(scrub_url_secrets(&e.without_url().to_string())))?;
 
         if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
             return Err(SteamApiError::RateLimited);
@@ -254,7 +260,7 @@ impl SteamClient {
             .get(&url)
             .send()
             .await
-            .map_err(|e| SteamApiError::Http(e.to_string()))?;
+            .map_err(|e| SteamApiError::Http(scrub_url_secrets(&e.without_url().to_string())))?;
 
         let status = resp.status();
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
@@ -293,16 +299,18 @@ impl SteamClient {
         steam_id: &str,
         appid: u64,
     ) -> Result<Option<Vec<SteamPlayerAchievement>>, SteamApiError> {
+        let clean_steam_id = validate_numeric_id(steam_id, "Steam ID")
+            .map_err(SteamApiError::InvalidConfig)?;
         let url = format!(
             "{}/ISteamUserStats/GetPlayerAchievements/v0001/?key={}&steamid={}&appid={}&l=english&format=json",
-            self.base_url, api_key, steam_id, appid
+            self.base_url, api_key, clean_steam_id, appid
         );
         let resp = self
             .http
             .get(&url)
             .send()
             .await
-            .map_err(|e| SteamApiError::Http(e.to_string()))?;
+            .map_err(|e| SteamApiError::Http(scrub_url_secrets(&e.without_url().to_string())))?;
 
         let status = resp.status();
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
@@ -1020,9 +1028,10 @@ pub async fn run_steam_sync(state: SharedState, force: bool) -> SteamSyncOutcome
 }
 
 async fn record_sync_failure(state: &SharedState, message: &str) {
+    let scrubbed = scrub_url_secrets(message);
     let mut write_guard = state.write().await;
     write_guard.last_steam_sync_status = Some("error".to_string());
-    write_guard.last_steam_sync_message = Some(message.to_string());
+    write_guard.last_steam_sync_message = Some(scrubbed);
     let _ = write_guard.persist_sync_metadata();
 }
 

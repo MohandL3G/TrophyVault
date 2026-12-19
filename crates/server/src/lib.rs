@@ -29,6 +29,12 @@ const CSP_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self
 
 /// Adds hardened HTTP security headers to every response.
 async fn security_headers_middleware(req: Request, next: Next) -> impl IntoResponse {
+    let path = req.uri().path().to_string();
+    let is_app_shell_or_asset = path == "/"
+        || path.starts_with("/u/")
+        || path.ends_with(".html")
+        || path.ends_with(".js")
+        || path.ends_with(".css");
     let mut res = next.run(req).await;
     let headers = res.headers_mut();
     headers.entry(header::X_CONTENT_TYPE_OPTIONS).or_insert(HeaderValue::from_static("nosniff"));
@@ -36,6 +42,9 @@ async fn security_headers_middleware(req: Request, next: Next) -> impl IntoRespo
     headers.entry(header::REFERRER_POLICY).or_insert(HeaderValue::from_static("strict-origin-when-cross-origin"));
     headers.entry(header::HeaderName::from_static("permissions-policy")).or_insert(HeaderValue::from_static("camera=(), microphone=(), geolocation=()"));
     headers.entry(header::CONTENT_SECURITY_POLICY).or_insert(HeaderValue::from_static(CSP_POLICY));
+    if is_app_shell_or_asset {
+        headers.entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static("no-cache"));
+    }
     res
 }
 

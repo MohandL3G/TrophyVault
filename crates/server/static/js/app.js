@@ -11,7 +11,7 @@ import {
   generateFallbackBanner,
   cleanGameTitle,
   sanitizeHttpUrl
-} from './api.js';
+} from './api.js?v=0.4.0';
 
 const PREFS_STORAGE_KEY = 'trophyvault_web_settings';
 

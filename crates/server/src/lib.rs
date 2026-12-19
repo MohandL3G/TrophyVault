@@ -1,3 +1,4 @@
+pub mod auth;
 pub mod badge;
 pub mod cloudredirect;
 pub mod db;
@@ -13,12 +14,12 @@ use axum::{
     http::{header, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::IntoResponse,
-    routing::{get, post},
+    routing::{delete, get, patch, post},
     Router,
 };
 use std::path::PathBuf;
 use tower_http::cors::{Any, CorsLayer};
-use tower_http::services::ServeDir;
+use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 
 use crate::state::SharedState;
@@ -86,27 +87,62 @@ pub fn create_app(state: SharedState, static_dir: PathBuf) -> Router {
 
     let public_read_router = Router::new()
         .route("/api/health", get(handlers::health_handler))
+        .route("/api/users", get(auth::list_public_users_handler))
         .route("/api/passport.svg", get(handlers::passport_handler))
+        .route("/api/u/{username}/passport.svg", get(handlers::user_passport_handler))
         .route("/api/badge.svg", get(handlers::badge_handler))
+        .route("/api/u/{username}/badge.svg", get(handlers::user_badge_handler))
         .route("/api/stats", get(handlers::stats_handler))
+        .route("/api/u/{username}/stats", get(handlers::user_stats_handler))
         .route("/api/games", get(handlers::games_handler))
+        .route("/api/u/{username}/games", get(handlers::user_games_handler))
         .route("/api/games/{id}", get(handlers::single_game_handler))
+        .route("/api/u/{username}/games/{id}", get(handlers::user_single_game_handler))
         .route("/api/games/{id}/trophies", get(handlers::game_trophies_handler))
+        .route("/api/u/{username}/games/{id}/trophies", get(handlers::user_game_trophies_handler))
         .layer(public_cors.clone());
 
     let avatar_router = Router::new()
         .route(
             "/api/avatar",
             get(handlers::get_avatar_handler)
-                .layer(public_cors)
+                .layer(public_cors.clone())
                 .post(handlers::upload_avatar_handler)
                 .delete(handlers::delete_avatar_handler),
+        )
+        .route(
+            "/api/u/{username}/avatar",
+            get(handlers::user_get_avatar_handler).layer(public_cors),
         )
         .layer(DefaultBodyLimit::max(AVATAR_MAX_BODY_BYTES));
 
     let api_router = Router::new()
         .merge(public_read_router)
         .merge(avatar_router)
+        .route("/api/auth/me", get(auth::auth_me_handler))
+        .route("/api/auth/setup", post(auth::auth_setup_handler))
+        .route("/api/auth/login", post(auth::auth_login_handler))
+        .route("/api/auth/logout", post(auth::auth_logout_handler))
+        .route("/api/auth/register", post(auth::auth_register_handler))
+        .route("/api/auth/password", post(auth::auth_change_password_handler))
+        .route("/api/auth/api-key", post(auth::auth_api_key_handler))
+        .route(
+            "/api/admin/settings",
+            get(auth::admin_get_settings_handler).put(auth::admin_update_settings_handler),
+        )
+        .route(
+            "/api/admin/users",
+            get(auth::admin_list_users_handler).post(auth::admin_create_user_handler),
+        )
+        .route(
+            "/api/admin/users/{id}",
+            patch(auth::admin_update_user_handler).delete(auth::admin_delete_user_handler),
+        )
+        .route(
+            "/api/admin/invites",
+            get(auth::admin_list_invites_handler).post(auth::admin_create_invite_handler),
+        )
+        .route("/api/admin/invites/{id}", delete(auth::admin_delete_invite_handler))
         .route("/api/sync", post(handlers::sync_handler))
         .route("/api/sync/steam", post(handlers::sync_steam_handler))
         .route("/api/sync/recomplauncher", post(handlers::sync_recomplauncher_handler))
@@ -118,16 +154,20 @@ pub fn create_app(state: SharedState, static_dir: PathBuf) -> Router {
                 .post(handlers::update_settings_handler),
         )
         .route("/api/purge", post(handlers::purge_handler))
-        .route("/api/events", get(handlers::events_handler));
+        .route("/api/events", get(handlers::events_handler))
+        .route("/api/u/{username}/events", get(handlers::user_events_handler));
 
-    let serve_service = if static_dir.exists() {
-        ServeDir::new(&static_dir).fallback(default_fallback.into_service())
+    let index_file = static_dir.join("index.html");
+    let router_with_static = if static_dir.exists() && index_file.exists() {
+        let spa_dir = ServeDir::new(&static_dir).fallback(ServeFile::new(&index_file));
+        api_router.fallback_service(spa_dir)
+    } else if static_dir.exists() {
+        api_router.fallback_service(ServeDir::new(&static_dir).fallback(default_fallback.into_service()))
     } else {
-        ServeDir::new("static").fallback(default_fallback.into_service())
+        api_router.fallback_service(ServeDir::new("static").fallback(default_fallback.into_service()))
     };
 
-    api_router
-        .fallback_service(serve_service)
+    router_with_static
         .layer(middleware::from_fn(security_headers_middleware))
         .layer(TraceLayer::new_for_http())
         .with_state(state)

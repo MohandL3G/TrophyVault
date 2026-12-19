@@ -93,7 +93,7 @@ fn setup_test_app() -> (axum::Router, tempfile::TempDir, String) {
     let config = ServerConfig {
         port: 5050,
         api_key: api_key.clone(),
-        admin_password: "admin-pass-123".to_string(),
+        admin_password: Some("admin-pass-123".to_string()),
         username: None,
         slogan: None,
         db_path,
@@ -107,6 +107,55 @@ fn setup_test_app() -> (axum::Router, tempfile::TempDir, String) {
     let app = create_app(state, static_dir);
 
     (app, temp_dir, api_key)
+}
+
+async fn extract_session_cookie_from_auth(res: axum::response::Response) -> String {
+    let set_cookie = res
+        .headers()
+        .get(header::SET_COOKIE)
+        .expect("Expected Set-Cookie header")
+        .to_str()
+        .unwrap()
+        .to_string();
+    set_cookie.split(';').next().unwrap().to_string()
+}
+
+async fn setup_fresh_admin(app: &axum::Router, username: &str, password: &str) -> String {
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/auth/setup")
+                .method("POST")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "username": username, "password": password }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    extract_session_cookie_from_auth(res).await
+}
+
+async fn login_user_cookie(app: &axum::Router, username: &str, password: &str) -> String {
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/auth/login")
+                .method("POST")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "username": username, "password": password }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    extract_session_cookie_from_auth(res).await
 }
 
 #[tokio::test]
@@ -126,7 +175,7 @@ async fn test_health_endpoint() {
     let body: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
     assert_eq!(body["status"], "ok");
     assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(body["version"], "0.3.3");
+    assert_eq!(body["version"], "0.4.0");
 }
 
 #[tokio::test]
@@ -164,7 +213,7 @@ async fn test_profile_settings_persistence_and_rendering() {
     let config = ServerConfig {
         port: 5050,
         api_key: String::new(),
-        admin_password: "admin-pass-123".to_string(),
+        admin_password: Some("admin-pass-123".to_string()),
         db_path: db_path.clone(),
         avatar_path: temp_dir.path().join("avatar.png"),
         static_dir: static_dir.clone(),
@@ -173,6 +222,7 @@ async fn test_profile_settings_persistence_and_rendering() {
 
     let state = Arc::new(RwLock::new(AppState::new(&config)));
     let app = create_app(state, static_dir.clone());
+    let admin_cookie = setup_fresh_admin(&app, "MohandL3G", "admin-pass-123").await;
 
     // 1. Update username and slogan via PUT /api/settings
     let update_body = serde_json::json!({
@@ -186,7 +236,7 @@ async fn test_profile_settings_persistence_and_rendering() {
                 .uri("/api/settings")
                 .method("PUT")
                 .header(header::CONTENT_TYPE, "application/json")
-                .header("X-Admin-Password", "admin-pass-123")
+                .header(header::COOKIE, admin_cookie.clone())
                 .body(Body::from(update_body.to_string()))
                 .unwrap(),
         )
@@ -252,8 +302,9 @@ async fn test_profile_settings_persistence_and_rendering() {
 
     // 4. Reload AppState from disk and verify profile persists in SQLite metadata
     let reloaded = AppState::new(&config);
-    assert_eq!(reloaded.effective_username(), "CyberHunter");
-    assert_eq!(reloaded.effective_slogan(), "SLAYER OF NIGHTMARES");
+    let admin_vault = reloaded.vault(1).expect("admin vault 1");
+    assert_eq!(admin_vault.effective_username(), "CyberHunter");
+    assert_eq!(admin_vault.effective_slogan(), "SLAYER OF NIGHTMARES");
 }
 
 #[tokio::test]
@@ -265,7 +316,7 @@ async fn test_empty_api_key_never_matches_empty_bearer_token() {
     let config = ServerConfig {
         port: 5050,
         api_key: String::new(),
-        admin_password: "admin-pass-123".to_string(),
+        admin_password: Some("admin-pass-123".to_string()),
         db_path: temp_dir.path().join("empty_key.db"),
         avatar_path: temp_dir.path().join("avatar.png"),
         static_dir: static_dir.clone(),
@@ -368,13 +419,14 @@ async fn test_passport_and_badge_red_and_normal_color_themes() {
 #[tokio::test]
 async fn test_avatar_endpoints_crud_and_auth() {
     let (app, temp_dir, _key) = setup_test_app();
+    let admin_cookie = login_user_cookie(&app, "MohandL3G", "admin-pass-123").await;
 
     // 1. GET /api/avatar when not uploaded -> 404
     let req = Request::builder().uri("/api/avatar").method("GET").body(Body::empty()).unwrap();
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 
-    // 2. POST /api/avatar unauthorized (no password) -> 401
+    // 2. POST /api/avatar unauthorized (no cookie) -> 401
     let fake_png = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01];
     let req = Request::builder()
         .uri("/api/avatar")
@@ -384,18 +436,18 @@ async fn test_avatar_endpoints_crud_and_auth() {
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 
-    // 3. POST /api/avatar authorized with X-Admin-Password -> 200
+    // 3. POST /api/avatar authorized with session cookie -> 200
     let req = Request::builder()
         .uri("/api/avatar")
         .method("POST")
-        .header("X-Admin-Password", "admin-pass-123")
+        .header(header::COOKIE, admin_cookie.clone())
         .body(Body::from(fake_png.clone()))
         .unwrap();
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
 
-    // Verify avatar file was written
-    assert!(temp_dir.path().join("avatar.png").exists());
+    // Verify per-user avatar file was written
+    assert!(temp_dir.path().join("avatars").join("1.png").exists());
 
     // 4. GET /api/avatar -> 200 with image/png
     let req = Request::builder().uri("/api/avatar").method("GET").body(Body::empty()).unwrap();
@@ -410,18 +462,18 @@ async fn test_avatar_endpoints_crud_and_auth() {
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
 
-    // 6. DELETE /api/avatar authorized with Bearer token (admin password) -> 200
+    // 6. DELETE /api/avatar authorized with session cookie -> 200
     let req = Request::builder()
         .uri("/api/avatar")
         .method("DELETE")
-        .header("Authorization", "Bearer admin-pass-123")
+        .header(header::COOKIE, admin_cookie)
         .body(Body::empty())
         .unwrap();
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
 
     // File should be deleted
-    assert!(!temp_dir.path().join("avatar.png").exists());
+    assert!(!temp_dir.path().join("avatars").join("1.png").exists());
 
     // 7. GET /api/avatar again -> 404
     let req = Request::builder().uri("/api/avatar").method("GET").body(Body::empty()).unwrap();
@@ -588,11 +640,12 @@ async fn test_sync_success_and_state_update() {
     assert_eq!(resp["status"], "ok");
     assert_eq!(resp["games_count"], 3);
 
-    // Verify disk persistence in SQLite
+    // Verify disk persistence in user-scoped SQLite tables
     let db_path = temp.path().join("test_db.db");
     assert!(db_path.exists());
     let conn = trophyvault_core::db::open_or_create_db(&db_path).unwrap();
-    let disk_db = trophyvault_core::db::load_library_database_from_sqlite(&conn).unwrap();
+    let disk_db =
+        trophyvault_core::db::load_user_library_database(&conn, 1, "MohandL3G").unwrap();
     assert_eq!(disk_db.preferences.username, "UpdatedHunter");
     assert!(disk_db.games.contains_key("eldenring"));
 
@@ -607,7 +660,7 @@ async fn test_sync_success_and_state_update() {
     assert_eq!(stats_res.status(), StatusCode::OK);
     let stats_bytes = stats_res.into_body().collect().await.unwrap().to_bytes();
     let stats: serde_json::Value = serde_json::from_slice(&stats_bytes).unwrap();
-    assert_eq!(stats["username"], "UpdatedHunter");
+    assert_eq!(stats["username"], "HunterOfYharnam");
     assert_eq!(stats["total_games"], 3);
     assert_eq!(stats["perfect_games"], 2);
 }
@@ -619,7 +672,7 @@ async fn test_static_index_serving() {
     let config = ServerConfig {
         port: 5050,
         api_key: "key".to_string(),
-        admin_password: "admin-pass-123".to_string(),
+        admin_password: Some("admin-pass-123".to_string()),
         username: None,
         slogan: None,
         db_path: temp_dir.path().join("db.db"),
@@ -869,7 +922,7 @@ async fn test_purge_endpoint_auth_and_clearing() {
     let db_path = temp.path().join("test_db.db");
     assert!(db_path.exists());
     let conn = trophyvault_core::db::open_or_create_db(&db_path).unwrap();
-    let disk_db = trophyvault_core::db::load_library_database_from_sqlite(&conn).unwrap();
+    let disk_db = trophyvault_core::db::load_user_library_database(&conn, 1, "MohandL3G").unwrap();
     assert!(disk_db.games.is_empty());
 }
 
@@ -892,20 +945,21 @@ async fn test_events_endpoint_sse() {
 }
 
 #[tokio::test]
-async fn test_avatar_upload_and_delete_with_admin_password() {
+async fn test_avatar_upload_and_delete_with_admin_session() {
     let (app, temp_dir, _key) = setup_test_app();
+    let admin_cookie = login_user_cookie(&app, "MohandL3G", "admin-pass-123").await;
     let fake_png = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01];
 
-    // 1. Upload PNG bytes with X-Admin-Password succeeds
+    // 1. Upload PNG bytes with admin session cookie succeeds
     let req = Request::builder()
         .uri("/api/avatar")
         .method("POST")
-        .header("X-Admin-Password", "admin-pass-123")
+        .header(header::COOKIE, admin_cookie.clone())
         .body(Body::from(fake_png.clone()))
         .unwrap();
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
-    assert!(temp_dir.path().join("avatar.png").exists());
+    assert!(temp_dir.path().join("avatars").join("1.png").exists());
 
     // 2. GET /api/avatar returns 200
     let req = Request::builder().uri("/api/avatar").method("GET").body(Body::empty()).unwrap();
@@ -919,12 +973,12 @@ async fn test_avatar_upload_and_delete_with_admin_password() {
     let req = Request::builder()
         .uri("/api/avatar")
         .method("DELETE")
-        .header("X-Admin-Password", "admin-pass-123")
+        .header(header::COOKIE, admin_cookie)
         .body(Body::empty())
         .unwrap();
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::OK);
-    assert!(!temp_dir.path().join("avatar.png").exists());
+    assert!(!temp_dir.path().join("avatars").join("1.png").exists());
 }
 
 #[tokio::test]
@@ -932,7 +986,7 @@ async fn test_avatar_upload_fails_with_api_key_only() {
     let (app, temp_dir, api_key) = setup_test_app();
     let fake_png = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01];
 
-    // Attempting avatar upload with Bearer <api_key> returns 401 UNAUTHORIZED
+    // Attempting avatar upload with Bearer <api_key> returns 401 UNAUTHORIZED (session required)
     let req = Request::builder()
         .uri("/api/avatar")
         .method("POST")
@@ -941,12 +995,12 @@ async fn test_avatar_upload_fails_with_api_key_only() {
         .unwrap();
     let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    assert!(!temp_dir.path().join("avatar.png").exists());
+    assert!(!temp_dir.path().join("avatars").join("1.png").exists());
 
     let body_bytes = res.into_body().collect().await.unwrap().to_bytes();
     let body: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
     assert_eq!(body["status"], "error");
-    assert_eq!(body["message"], "Unauthorized: Invalid or missing admin password");
+    assert_eq!(body["message"], "Unauthorized: Please sign in with a valid session");
 }
 
 #[tokio::test]
@@ -966,7 +1020,7 @@ async fn test_server_migrates_existing_json_to_sqlite_on_startup() {
     let config = ServerConfig {
         port: 5050,
         api_key: "test-token".to_string(),
-        admin_password: "admin-pass-123".to_string(),
+        admin_password: Some("admin-pass-123".to_string()),
         username: None,
         slogan: None,
         db_path: db_path.clone(),
@@ -1009,14 +1063,14 @@ async fn test_server_migrates_existing_json_to_sqlite_on_startup() {
 
     let stats_bytes = stats_res.into_body().collect().await.unwrap().to_bytes();
     let stats: serde_json::Value = serde_json::from_slice(&stats_bytes).unwrap();
-    assert_eq!(stats["username"], "HunterOfYharnam");
+    assert_eq!(stats["username"], "MohandL3G");
     assert_eq!(stats["total_games"], 2);
     assert_eq!(stats["perfect_games"], 1);
 
-    // 6. Direct query on SQLite table to verify trophies table persistence
+    // 6. Direct query on SQLite user_trophies table to verify persistence
     let conn = trophyvault_core::db::open_or_create_db(&db_path).unwrap();
     let trophy_count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM trophies", [], |r| r.get(0))
+        .query_row("SELECT COUNT(*) FROM user_trophies WHERE user_id = 1", [], |r| r.get(0))
         .unwrap();
     assert_eq!(trophy_count, 1);
 }
@@ -1163,16 +1217,10 @@ async fn test_settings_get_never_exposes_secrets_and_defaults() {
     assert_eq!(json["profile"]["username"], "HunterOfYharnam");
     assert_eq!(json["profile"]["slogan"], "");
     assert_eq!(json["profile"]["has_avatar"], false);
-    assert_eq!(
-        json["profile"]["steam_profile_url"],
-        "https://steamcommunity.com/profiles/76561198423209668"
-    );
-    assert_eq!(
-        json["profile"]["recomplauncher_profile_url"],
-        "https://recomplauncher.com/achievements/u/MohandL3G"
-    );
+    assert_eq!(json["profile"]["steam_profile_url"], "");
+    assert_eq!(json["profile"]["recomplauncher_profile_url"], "");
     assert_eq!(json["steam"]["api_key_configured"], false);
-    assert_eq!(json["steam"]["steam_id"], "76561198423209668");
+    assert_eq!(json["steam"]["steam_id"], "");
     assert_eq!(json["steam"]["cooldown_secs"], 300);
     assert_eq!(json["steam"]["sync_in_progress"], false);
     assert_eq!(json["recomplauncher"]["configured"], false);
@@ -1202,7 +1250,7 @@ async fn test_settings_update_requires_admin_and_persists_to_sqlite() {
     let config = ServerConfig {
         port: 5050,
         api_key: "sync-only-token".to_string(),
-        admin_password: "super-admin-pass".to_string(),
+        admin_password: Some("super-admin-pass".to_string()),
         db_path: db_path.clone(),
         avatar_path: temp_dir.path().join("avatar.png"),
         static_dir: static_dir.clone(),
@@ -1211,6 +1259,8 @@ async fn test_settings_update_requires_admin_and_persists_to_sqlite() {
 
     let state = Arc::new(RwLock::new(AppState::new(&config)));
     let app = create_app(state, static_dir.clone());
+
+    let admin_cookie = setup_fresh_admin(&app, "MohandL3G", "super-admin-pass").await;
 
     let update_body = serde_json::json!({
         "username": "VaultAdmin",
@@ -1243,7 +1293,7 @@ async fn test_settings_update_requires_admin_and_persists_to_sqlite() {
         .unwrap();
     assert_eq!(res1.status(), StatusCode::UNAUTHORIZED);
 
-    // 2. API_KEY alone -> 401 (admin password strictly required)
+    // 2. API_KEY alone -> 401 (session strictly required)
     let res2 = app
         .clone()
         .oneshot(
@@ -1259,14 +1309,14 @@ async fn test_settings_update_requires_admin_and_persists_to_sqlite() {
         .unwrap();
     assert_eq!(res2.status(), StatusCode::UNAUTHORIZED);
 
-    // 3. Valid X-Admin-Password -> 200 OK
+    // 3. Valid admin session cookie -> 200 OK
     let res3 = app
         .oneshot(
             Request::builder()
                 .uri("/api/settings")
                 .method("PUT")
                 .header(header::CONTENT_TYPE, "application/json")
-                .header("X-Admin-Password", "super-admin-pass")
+                .header(header::COOKIE, admin_cookie)
                 .body(Body::from(update_body.to_string()))
                 .unwrap(),
         )
@@ -1307,36 +1357,37 @@ async fn test_settings_update_requires_admin_and_persists_to_sqlite() {
 
     // 4. Reload AppState from disk and verify SQLite metadata persistence survives restart
     let reloaded_state = AppState::new(&config);
-    assert_eq!(reloaded_state.settings.username.as_deref(), Some("VaultAdmin"));
-    assert_eq!(reloaded_state.settings.slogan.as_deref(), Some("TROPHY COLLECTOR"));
+    let reloaded_vault = reloaded_state.vault(1).expect("admin vault 1 missing after reload");
+    assert_eq!(reloaded_vault.settings.username.as_deref(), Some("VaultAdmin"));
+    assert_eq!(reloaded_vault.settings.slogan.as_deref(), Some("TROPHY COLLECTOR"));
     assert_eq!(
-        reloaded_state.settings.steam_api_key.as_deref(),
+        reloaded_vault.settings.steam_api_key.as_deref(),
         Some("secret-steam-key-12345")
     );
-    assert_eq!(reloaded_state.settings.steam_id, "76561198000012345");
-    assert_eq!(reloaded_state.settings.steam_sync_cooldown_secs, 120);
+    assert_eq!(reloaded_vault.settings.steam_id, "76561198000012345");
+    assert_eq!(reloaded_vault.settings.steam_sync_cooldown_secs, 120);
     assert_eq!(
-        reloaded_state.settings.recomplauncher_username.as_deref(),
+        reloaded_vault.settings.recomplauncher_username.as_deref(),
         Some("VaultAdmin")
     );
     assert_eq!(
-        reloaded_state.settings.cloudredirect_s3_endpoint.as_deref(),
+        reloaded_vault.settings.cloudredirect_s3_endpoint.as_deref(),
         Some("http://192.168.0.100:9000")
     );
     assert_eq!(
-        reloaded_state.settings.cloudredirect_s3_bucket.as_deref(),
+        reloaded_vault.settings.cloudredirect_s3_bucket.as_deref(),
         Some("cloudredirect")
     );
     assert_eq!(
-        reloaded_state.settings.cloudredirect_account_id.as_deref(),
+        reloaded_vault.settings.cloudredirect_account_id.as_deref(),
         Some("462943940")
     );
     assert_eq!(
-        reloaded_state.settings.cloudredirect_s3_access_key.as_deref(),
+        reloaded_vault.settings.cloudredirect_s3_access_key.as_deref(),
         Some("cr-access-123")
     );
     assert_eq!(
-        reloaded_state.settings.cloudredirect_s3_secret_key.as_deref(),
+        reloaded_vault.settings.cloudredirect_s3_secret_key.as_deref(),
         Some("cr-secret-999")
     );
 
@@ -1346,12 +1397,13 @@ async fn test_settings_update_requires_admin_and_persists_to_sqlite() {
     ignored_config.steam_id = "99999999999999999".to_string();
     ignored_config.username = Some("IgnoredUser".to_string());
     let db_only_state = AppState::new(&ignored_config);
+    let db_only_vault = db_only_state.vault(1).expect("admin vault 1 missing on db_only reload");
     assert_eq!(
-        db_only_state.settings.steam_api_key.as_deref(),
+        db_only_vault.settings.steam_api_key.as_deref(),
         Some("secret-steam-key-12345")
     );
-    assert_eq!(db_only_state.settings.steam_id, "76561198000012345");
-    assert_eq!(db_only_state.effective_username(), "VaultAdmin");
+    assert_eq!(db_only_vault.settings.steam_id, "76561198000012345");
+    assert_eq!(db_only_vault.effective_username(), "VaultAdmin");
 }
 
 #[tokio::test]
@@ -1496,7 +1548,7 @@ async fn test_steam_sync_mock_server_ingestion_monotonic_and_cooldown() {
     let config = ServerConfig {
         port: 5050,
         api_key: "sync-token".to_string(),
-        admin_password: "admin-pass-123".to_string(),
+        admin_password: Some("admin-pass-123".to_string()),
         db_path: db_path.clone(),
         avatar_path: temp_dir.path().join("avatar.png"),
         static_dir: static_dir.clone(),
@@ -1510,6 +1562,7 @@ async fn test_steam_sync_mock_server_ingestion_monotonic_and_cooldown() {
     // Seed DB with DARK SOULS III (5400m) + Palworld (2400m)
     let state = Arc::new(RwLock::new(AppState::with_database(&config, create_test_db())));
     let app = create_app(state.clone(), static_dir);
+    let admin_cookie = login_user_cookie(&app, "MohandL3G", "admin-pass-123").await;
 
     // 1. Trigger Steam sync inline via ?wait=true
     let sync_res = app
@@ -1599,7 +1652,7 @@ async fn test_steam_sync_mock_server_ingestion_monotonic_and_cooldown() {
     // Metadata table persisted
     {
         let conn = trophyvault_core::db::open_or_create_db(&db_path).unwrap();
-        let meta = trophyvault_core::db::get_all_metadata(&conn).unwrap();
+        let meta = trophyvault_core::db::get_all_user_metadata(&conn, 1).unwrap();
         assert_eq!(meta.get("last_steam_sync_status").map(String::as_str), Some("ok"));
         assert!(meta.contains_key("last_steam_sync_at"));
         assert_eq!(meta.get("steam_persona_name").map(String::as_str), Some("MohandL3G"));
@@ -1638,13 +1691,13 @@ async fn test_steam_sync_mock_server_ingestion_monotonic_and_cooldown() {
         .unwrap();
     assert_eq!(force_unauth.status(), StatusCode::UNAUTHORIZED);
 
-    // 5. force=true with admin auth + non-blocking mode -> 202 Accepted
+    // 5. force=true with admin session auth + non-blocking mode -> 202 Accepted
     let force_auth = app
         .oneshot(
             Request::builder()
                 .uri("/api/sync/steam?force=true")
                 .method("POST")
-                .header("X-Admin-Password", "admin-pass-123")
+                .header(header::COOKIE, admin_cookie)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1743,7 +1796,7 @@ async fn test_recomplauncher_sync_mock_server_monotonic_and_steam_preserved() {
     let config = ServerConfig {
         port: 5050,
         api_key: "sync-token".to_string(),
-        admin_password: "admin-pass-123".to_string(),
+        admin_password: Some("admin-pass-123".to_string()),
         db_path: db_path.clone(),
         avatar_path: temp_dir.path().join("avatar.png"),
         static_dir: static_dir.clone(),
@@ -1754,6 +1807,7 @@ async fn test_recomplauncher_sync_mock_server_monotonic_and_steam_preserved() {
     // Seed DB with Steam games (DARK SOULS III + Palworld)
     let state = Arc::new(RwLock::new(AppState::with_database(&config, create_test_db())));
     let app = create_app(state, static_dir);
+    let admin_cookie = login_user_cookie(&app, "MohandL3G", "admin-pass-123").await;
 
     // 1. Before configuration: POST /api/sync/recomplauncher -> not_configured
     let unconf_res = app
@@ -1785,7 +1839,7 @@ async fn test_recomplauncher_sync_mock_server_monotonic_and_steam_preserved() {
                 .uri("/api/settings")
                 .method("PUT")
                 .header(header::CONTENT_TYPE, "application/json")
-                .header("X-Admin-Password", "admin-pass-123")
+                .header(header::COOKIE, admin_cookie.clone())
                 .body(Body::from(settings_payload.to_string()))
                 .unwrap(),
         )
@@ -1895,7 +1949,7 @@ async fn test_recomplauncher_sync_mock_server_monotonic_and_steam_preserved() {
             Request::builder()
                 .uri("/api/sync/recomplauncher?force=true&wait=true")
                 .method("POST")
-                .header("X-Admin-Password", "admin-pass-123")
+                .header(header::COOKIE, admin_cookie)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1932,10 +1986,7 @@ async fn test_recomplauncher_sync_mock_server_monotonic_and_steam_preserved() {
         &stats_res.into_body().collect().await.unwrap().to_bytes(),
     )
     .unwrap();
-    assert_eq!(
-        stats_json["links"]["steam_url"],
-        "https://steamcommunity.com/profiles/76561198423209668"
-    );
+    assert_eq!(stats_json["links"]["steam_url"], "");
     assert_eq!(
         stats_json["links"]["recomplauncher_url"],
         "https://recomplauncher.com/achievements/u/MohandL3G"
@@ -2124,7 +2175,7 @@ async fn test_cloudredirect_s3_sync_mock_server_monotonic_and_family_shared() {
     let config = ServerConfig {
         port: 5050,
         api_key: "sync-token".to_string(),
-        admin_password: "admin-pass-123".to_string(),
+        admin_password: Some("admin-pass-123".to_string()),
         db_path: db_path.clone(),
         avatar_path: temp_dir.path().join("avatar.png"),
         static_dir: static_dir.clone(),
@@ -2157,6 +2208,7 @@ async fn test_cloudredirect_s3_sync_mock_server_monotonic_and_family_shared() {
     );
     let state = Arc::new(RwLock::new(AppState::with_database(&config, seed_db)));
     let app = create_app(state, static_dir);
+    let admin_cookie = login_user_cookie(&app, "MohandL3G", "admin-pass-123").await;
 
     // 1. Before configuration -> not_configured
     let unconf_res = app
@@ -2193,7 +2245,7 @@ async fn test_cloudredirect_s3_sync_mock_server_monotonic_and_family_shared() {
                 .uri("/api/settings")
                 .method("PUT")
                 .header(header::CONTENT_TYPE, "application/json")
-                .header("X-Admin-Password", "admin-pass-123")
+                .header(header::COOKIE, admin_cookie)
                 .body(Body::from(settings_payload.to_string()))
                 .unwrap(),
         )
@@ -2366,7 +2418,7 @@ async fn test_steam_backfills_missing_manifests_for_unowned_db_entries() {
     let config = ServerConfig {
         port: 5050,
         api_key: "sync-token".to_string(),
-        admin_password: "admin-pass-123".to_string(),
+        admin_password: Some("admin-pass-123".to_string()),
         db_path,
         avatar_path: temp_dir.path().join("avatar.png"),
         static_dir: static_dir.clone(),
@@ -2376,6 +2428,7 @@ async fn test_steam_backfills_missing_manifests_for_unowned_db_entries() {
 
     let state = Arc::new(RwLock::new(AppState::with_database(&config, create_test_db())));
     let app = create_app(state, static_dir);
+    let admin_cookie = login_user_cookie(&app, "MohandL3G", "admin-pass-123").await;
 
     let set_res = app
         .clone()
@@ -2384,8 +2437,14 @@ async fn test_steam_backfills_missing_manifests_for_unowned_db_entries() {
                 .uri("/api/settings")
                 .method("PUT")
                 .header(header::CONTENT_TYPE, "application/json")
-                .header("X-Admin-Password", "admin-pass-123")
-                .body(Body::from(serde_json::json!({ "steam_api_key": "mock-key" }).to_string()))
+                .header(header::COOKIE, admin_cookie)
+                .body(Body::from(
+                    serde_json::json!({
+                        "steam_api_key": "mock-key",
+                        "steam_id": "76561198423209668"
+                    })
+                    .to_string(),
+                ))
                 .unwrap(),
         )
         .await
@@ -2469,6 +2528,7 @@ async fn test_security_headers_and_cors_scoping() {
 #[tokio::test]
 async fn test_settings_redaction_and_input_validation() {
     let (app, _temp, _key) = setup_test_app();
+    let admin_cookie = login_user_cookie(&app, "MohandL3G", "admin-pass-123").await;
 
     // Reject javascript: profile URL
     let bad_url = app
@@ -2478,7 +2538,7 @@ async fn test_settings_redaction_and_input_validation() {
                 .uri("/api/settings")
                 .method("PUT")
                 .header(header::CONTENT_TYPE, "application/json")
-                .header("X-Admin-Password", "admin-pass-123")
+                .header(header::COOKIE, admin_cookie.clone())
                 .body(Body::from(
                     serde_json::json!({ "steam_profile_url": "javascript:alert(1)" }).to_string(),
                 ))
@@ -2496,7 +2556,7 @@ async fn test_settings_redaction_and_input_validation() {
                 .uri("/api/settings")
                 .method("PUT")
                 .header(header::CONTENT_TYPE, "application/json")
-                .header("X-Admin-Password", "admin-pass-123")
+                .header(header::COOKIE, admin_cookie.clone())
                 .body(Body::from(
                     serde_json::json!({
                         "cloudredirect_s3_endpoint": "http://169.254.169.254/latest/meta-data"
@@ -2517,7 +2577,7 @@ async fn test_settings_redaction_and_input_validation() {
                 .uri("/api/settings")
                 .method("PUT")
                 .header(header::CONTENT_TYPE, "application/json")
-                .header("X-Admin-Password", "admin-pass-123")
+                .header(header::COOKIE, admin_cookie.clone())
                 .body(Body::from(
                     serde_json::json!({ "cloudredirect_s3_bucket": "../secrets" }).to_string(),
                 ))
@@ -2527,7 +2587,7 @@ async fn test_settings_redaction_and_input_validation() {
         .unwrap();
     assert_eq!(bad_bucket.status(), StatusCode::BAD_REQUEST);
 
-    // Save valid LAN CloudRedirect settings
+    // Save valid LAN CloudRedirect settings (admin is allowed LAN S3 endpoints)
     let ok_save = app
         .clone()
         .oneshot(
@@ -2535,7 +2595,7 @@ async fn test_settings_redaction_and_input_validation() {
                 .uri("/api/settings")
                 .method("PUT")
                 .header(header::CONTENT_TYPE, "application/json")
-                .header("X-Admin-Password", "admin-pass-123")
+                .header(header::COOKIE, admin_cookie.clone())
                 .body(Body::from(
                     serde_json::json!({
                         "cloudredirect_s3_endpoint": "http://192.168.0.100:9000",
@@ -2577,7 +2637,7 @@ async fn test_settings_redaction_and_input_validation() {
             Request::builder()
                 .uri("/api/settings")
                 .method("GET")
-                .header("X-Admin-Password", "admin-pass-123")
+                .header(header::COOKIE, admin_cookie)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -2593,6 +2653,7 @@ async fn test_settings_redaction_and_input_validation() {
 #[tokio::test]
 async fn test_avatar_rejects_non_image_bytes() {
     let (app, _temp, _key) = setup_test_app();
+    let admin_cookie = login_user_cookie(&app, "MohandL3G", "admin-pass-123").await;
 
     let svg_res = app
         .clone()
@@ -2600,7 +2661,7 @@ async fn test_avatar_rejects_non_image_bytes() {
             Request::builder()
                 .uri("/api/avatar")
                 .method("POST")
-                .header("X-Admin-Password", "admin-pass-123")
+                .header(header::COOKIE, admin_cookie.clone())
                 .body(Body::from("<svg onload=alert(1)></svg>"))
                 .unwrap(),
         )
@@ -2614,7 +2675,7 @@ async fn test_avatar_rejects_non_image_bytes() {
             Request::builder()
                 .uri("/api/avatar")
                 .method("POST")
-                .header("X-Admin-Password", "admin-pass-123")
+                .header(header::COOKIE, admin_cookie)
                 .body(Body::from(png_bytes))
                 .unwrap(),
         )
@@ -2632,12 +2693,17 @@ async fn test_admin_auth_rate_limiting() {
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri("/api/settings")
-                    .method("PUT")
+                    .uri("/api/auth/login")
+                    .method("POST")
                     .header(header::CONTENT_TYPE, "application/json")
-                    .header("X-Admin-Password", "wrong-password")
                     .header("X-Real-IP", "203.0.113.42")
-                    .body(Body::from("{}"))
+                    .body(Body::from(
+                        serde_json::json!({
+                            "username": "MohandL3G",
+                            "password": "wrong-password"
+                        })
+                        .to_string(),
+                    ))
                     .unwrap(),
             )
             .await
@@ -2648,16 +2714,367 @@ async fn test_admin_auth_rate_limiting() {
     let blocked = app
         .oneshot(
             Request::builder()
-                .uri("/api/settings")
-                .method("PUT")
+                .uri("/api/auth/login")
+                .method("POST")
                 .header(header::CONTENT_TYPE, "application/json")
-                .header("X-Admin-Password", "admin-pass-123")
                 .header("X-Real-IP", "203.0.113.42")
-                .body(Body::from("{}"))
+                .body(Body::from(
+                    serde_json::json!({
+                        "username": "MohandL3G",
+                        "password": "admin-pass-123"
+                    })
+                    .to_string(),
+                ))
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn test_multi_user_setup_register_isolation_admin_and_lan_s3_policy() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let db_path = temp_dir.path().join("multiuser_test.db");
+    let static_dir = temp_dir.path().join("static");
+    std::fs::create_dir_all(&static_dir).unwrap();
+    std::fs::write(static_dir.join("index.html"), "<!doctype html><title>TrophyVault</title>").unwrap();
+
+    let config = ServerConfig {
+        port: 5050,
+        api_key: String::new(),
+        admin_password: None,
+        db_path,
+        avatar_path: temp_dir.path().join("avatar.png"),
+        static_dir: static_dir.clone(),
+        ..ServerConfig::default()
+    };
+
+    let state = Arc::new(RwLock::new(AppState::new(&config)));
+    let app = create_app(state, static_dir);
+
+    // 1. Fresh empty DB starts in setup_required mode
+    let me_res = app
+        .clone()
+        .oneshot(Request::builder().uri("/api/auth/me").method("GET").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(me_res.status(), StatusCode::OK);
+    let me_json: serde_json::Value =
+        serde_json::from_slice(&me_res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(me_json["setup_required"], true);
+    assert!(me_json["user"].is_null());
+
+    // 2. First-time Admin setup -> 201 Created, duplicate setup -> 409 Conflict
+    let setup_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/auth/setup")
+                .method("POST")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "username": "AdminHero",
+                        "password": "AdminPassword123!",
+                        "display_name": "Admin Hero"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(setup_res.status(), StatusCode::CREATED);
+    let admin_cookie = setup_res
+        .headers()
+        .get(header::SET_COOKIE)
+        .expect("setup cookie")
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    let dup_setup = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/auth/setup")
+                .method("POST")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "username": "RogueAdmin",
+                        "password": "AdminPassword123!"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dup_setup.status(), StatusCode::CONFLICT);
+
+    // 3. Default registration mode is closed -> register fails with 403
+    let closed_reg = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/auth/register")
+                .method("POST")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "username": "hunter2",
+                        "password": "UserPassword123!"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(closed_reg.status(), StatusCode::FORBIDDEN);
+
+    // 4. Switch to invite mode, generate single-use invite, require & consume it
+    let mode_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/admin/settings")
+                .method("PUT")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, admin_cookie.clone())
+                .body(Body::from(
+                    serde_json::json!({ "registration_mode": "invite" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mode_res.status(), StatusCode::OK);
+
+    let inv_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/admin/invites")
+                .method("POST")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, admin_cookie.clone())
+                .body(Body::from(
+                    serde_json::json!({ "label": "friend", "max_uses": 1 }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(inv_res.status(), StatusCode::CREATED);
+    let inv_json: serde_json::Value =
+        serde_json::from_slice(&inv_res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let invite_code = inv_json["invite_code"].as_str().unwrap().to_string();
+
+    // Missing invite -> 403
+    let missing_inv_reg = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/auth/register")
+                .method("POST")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "username": "hunter2",
+                        "password": "UserPassword123!"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_inv_reg.status(), StatusCode::FORBIDDEN);
+
+    // Valid invite -> 201 Created
+    let ok_reg = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/auth/register")
+                .method("POST")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "username": "hunter2",
+                        "password": "UserPassword123!",
+                        "display_name": "Hunter Two",
+                        "invite_code": invite_code
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_reg.status(), StatusCode::CREATED);
+    let user_cookie = ok_reg
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    // Consumed invite cannot be reused -> 403
+    let reuse_reg = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/auth/register")
+                .method("POST")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "username": "hunter3",
+                        "password": "UserPassword123!",
+                        "invite_code": invite_code
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reuse_reg.status(), StatusCode::FORBIDDEN);
+
+    // Open registration mode allows third user without invite
+    let open_mode = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/admin/settings")
+                .method("PUT")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, admin_cookie)
+                .body(Body::from(
+                    serde_json::json!({ "registration_mode": "open" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(open_mode.status(), StatusCode::OK);
+
+    let open_reg = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/auth/register")
+                .method("POST")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "username": "hunter3",
+                        "password": "UserPassword123!"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(open_reg.status(), StatusCode::CREATED);
+
+    // 5. Non-admin gets 403 on /api/admin/settings and cannot save LAN S3 endpoint when disabled
+    let user_admin_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/admin/settings")
+                .method("GET")
+                .header(header::COOKIE, user_cookie.clone())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(user_admin_res.status(), StatusCode::FORBIDDEN);
+
+    let user_lan_s3 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/settings")
+                .method("PUT")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, user_cookie)
+                .body(Body::from(
+                    serde_json::json!({
+                        "cloudredirect_s3_endpoint": "http://192.168.0.100:9000"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(user_lan_s3.status(), StatusCode::BAD_REQUEST);
+
+    // 6. Per-user showcase & SPA routing work; unknown user returns 404
+    let u_games = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/u/hunter2/games")
+                .method("GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(u_games.status(), StatusCode::OK);
+
+    let u_svg = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/u/hunter2/passport.svg")
+                .method("GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(u_svg.status(), StatusCode::OK);
+
+    let u_spa = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/u/hunter2")
+                .method("GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(u_spa.status(), StatusCode::OK);
+
+    let unknown_user = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/games?user=unknown_hunter")
+                .method("GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unknown_user.status(), StatusCode::NOT_FOUND);
 }
 

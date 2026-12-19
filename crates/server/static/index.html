@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>TrophyVault | Hunter Showcase & Achievements Passport</title>
-  <meta name="description" content="TrophyVault: Self-hosted achievements passport, 100% completion hall of fame, and gaming stats showcase.">
+  <meta name="description" content="TrophyVault: Self-hosted multi-user achievements passport, 100% completion hall of fame, and gaming stats showcase.">
   <meta name="theme-color" content="#0d1117">
   <link rel="stylesheet" href="/css/styles.css">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%2300f0ff'><path d='M6 9H4.5a2.5 2.5 0 0 1 0-5H6M18 9h1.5a2.5 2.5 0 0 0 0-5H18M4 22h16M10 14.66V17c0 .55-.45 1-1 1H8c-.55 0-1 .45-1 1v1c0 .55.45 1 1 1h8c.55 0 1-.45 1-1v-1c0-.55-.45-1-1-1h-1c-.55 0-1-.45-1-1v-2.34M18 4H6v6c0 3.31 2.69 6 6 6s6-2.69 6-6V4z'/></svg>">
@@ -14,11 +14,71 @@
   <div class="hud-ambient-glow glow-cyan" aria-hidden="true"></div>
   <div class="hud-ambient-glow glow-gold" aria-hidden="true"></div>
 
+  <!-- First-Time Setup Screen (shown only on fresh empty database with zero users) -->
+  <div class="hud-setup-screen" id="setupView" style="display: none;">
+    <div class="hud-setup-card">
+      <div class="hud-setup-brand">
+        <div class="hud-logo-badge">
+          <svg class="hud-icon logo-icon" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/>
+            <path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/>
+            <path d="M4 22h16"/>
+            <path d="M10 14.66V17c0 .55-.45 1-1 1H8c-.55 0-1 .45-1 1v1c0 .55.45 1 1 1h8c.55 0 1-.45 1-1v-1c0-.55-.45-1-1-1h-1c-.55 0-1-.45-1-1v-2.34"/>
+            <path d="M18 4H6v6c0 3.31 2.69 6 6 6s6-2.69 6-6V4z"/>
+          </svg>
+        </div>
+        <div>
+          <div class="hud-badge-cyan">FIRST-TIME SETUP</div>
+          <h1 class="hud-title" style="margin-top: 4px;">TROPHY<span class="hud-highlight-cyan">VAULT</span></h1>
+        </div>
+      </div>
+
+      <p class="hud-setup-desc">
+        No user accounts exist on this TrophyVault instance yet. Create the initial <strong>Administrator</strong> account to claim this server and configure your vault.
+      </p>
+
+      <form id="setupForm" class="hud-setup-form">
+        <div class="hud-form-group">
+          <label for="setupUsername" class="hud-form-label">ADMIN USERNAME <span class="hud-form-required">*</span></label>
+          <div class="hud-input-frame">
+            <input type="text" id="setupUsername" class="hud-input-field" placeholder="MohandL3G" minlength="3" maxlength="32" required autocomplete="username">
+          </div>
+          <p class="hud-form-help">3–32 characters (letters, digits, hyphens, underscores).</p>
+        </div>
+
+        <div class="hud-form-group">
+          <label for="setupDisplayName" class="hud-form-label">DISPLAY NAME (OPTIONAL)</label>
+          <div class="hud-input-frame">
+            <input type="text" id="setupDisplayName" class="hud-input-field" placeholder="Shown on showcase &amp; SVG cards" maxlength="64" autocomplete="nickname">
+          </div>
+        </div>
+
+        <div class="hud-form-group">
+          <label for="setupPassword" class="hud-form-label">PASSWORD <span class="hud-form-required">*</span></label>
+          <div class="hud-input-frame">
+            <input type="password" id="setupPassword" class="hud-input-field" placeholder="Minimum 8 characters" minlength="8" maxlength="128" required autocomplete="new-password">
+          </div>
+        </div>
+
+        <div class="hud-form-group">
+          <label for="setupPasswordConfirm" class="hud-form-label">CONFIRM PASSWORD <span class="hud-form-required">*</span></label>
+          <div class="hud-input-frame">
+            <input type="password" id="setupPasswordConfirm" class="hud-input-field" placeholder="Re-enter password" minlength="8" maxlength="128" required autocomplete="new-password">
+          </div>
+        </div>
+
+        <button type="submit" class="hud-btn hud-btn-primary glow-button hud-btn-block" id="setupSubmitBtn">
+          Create Admin Account &amp; Initialize Vault
+        </button>
+      </form>
+    </div>
+  </div>
+
   <!-- Main Container -->
-  <div class="hud-app">
-    <!-- Header Bar -->
+  <div class="hud-app" id="mainAppView" style="display: none;">
+    <!-- Minimal Header Bar -->
     <header class="hud-header">
-      <a href="https://github.com/MohandL3G/TrophyVault" target="_blank" rel="noopener noreferrer" class="hud-header-brand" title="View TrophyVault on GitHub">
+      <div class="hud-header-brand" id="brandHomeBtn" role="button" tabindex="0" title="TrophyVault Home">
         <div class="hud-logo-badge">
           <svg class="hud-icon logo-icon" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/>
@@ -32,12 +92,12 @@
           <div class="hud-title-row">
             <h1 class="hud-title">TROPHY<span class="hud-highlight-cyan">VAULT</span></h1>
           </div>
-          <span class="hud-subtitle">ACHIEVEMENTS PASSPORT & VAULT SHOWCASE</span>
+          <span class="hud-subtitle">ACHIEVEMENTS PASSPORT &amp; VAULT SHOWCASE</span>
         </div>
-      </a>
+      </div>
 
       <div class="hud-header-actions">
-        <!-- Active Persona Chip -->
+        <!-- Viewed Hunter Persona Chip & Optional User Switcher -->
         <div class="hud-persona-chip" id="personaChip">
           <div class="hud-persona-avatar" id="avatarTrigger">
             <img id="personaAvatarImg" src="/api/avatar" alt="Avatar" class="hud-persona-avatar-img" style="display: none;">
@@ -47,31 +107,33 @@
             <span class="hud-persona-label" id="personaLabel" style="display: none;"></span>
             <span class="hud-persona-name" id="personaName">MOHANDL3G</span>
           </div>
+          <select id="userSwitcherSelect" class="hud-user-switcher" aria-label="Switch Hunter Showcase" style="display: none;"></select>
         </div>
 
-        <!-- Action Buttons -->
-        <button class="hud-btn hud-btn-outline" id="syncSteamBtn" title="Sync library from Steam Web API">
-          <svg class="hud-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M21 12a9 9 0 0 1-9 9m9-9a9 9 0 0 0-9-9m9 9H3m9 9a9 9 0 0 1-9-9m9 9c1.657 0 3-4.03 3-9s-1.343-9-3-9m0 18c-1.657 0-3-4.03-3-9s1.343-9 3-9"/>
-          </svg>
-          <span class="btn-text" id="syncSteamBtnText">Sync Steam</span>
+        <!-- Account / Sign In Button -->
+        <button class="hud-btn hud-btn-outline" id="myVaultBtn" style="display: none;" title="Jump to my own vault">
+          <span>My Vault</span>
         </button>
 
-        <button class="hud-btn hud-btn-outline" id="refreshBtn" title="Refresh cached library data">
+        <button class="hud-btn hud-btn-outline" id="openAuthModalBtn" title="Sign in or create account">
           <svg class="hud-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/>
+            <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/>
+            <polyline points="10 17 15 12 10 7"/>
+            <line x1="15" y1="12" x2="3" y2="12"/>
           </svg>
-          <span class="btn-text">Refresh</span>
+          <span id="authBtnLabel">Sign In</span>
         </button>
 
-        <button class="hud-btn hud-btn-outline hud-btn-icon" id="openSettingsModalBtn" title="Settings (Profile, Steam API &amp; External API)" aria-label="Settings">
+        <!-- Settings & About -->
+        <button class="hud-btn hud-btn-outline hud-btn-icon" id="openSettingsModalBtn" title="Settings &amp; About" aria-label="Settings and About">
           <svg class="hud-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
             <circle cx="12" cy="12" r="3"/>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
           </svg>
         </button>
 
-        <button class="hud-btn hud-btn-primary glow-button" id="openShareModalBtn" title="Share & Embed Passport Card">
+        <!-- Share & Embed -->
+        <button class="hud-btn hud-btn-primary glow-button" id="openShareModalBtn" title="Share &amp; Embed Passport Card">
           <svg class="hud-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
             <circle cx="18" cy="5" r="3"/>
             <circle cx="6" cy="12" r="3"/>
@@ -79,7 +141,7 @@
             <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/>
             <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>
           </svg>
-          <span class="btn-text">Share & Embed</span>
+          <span class="btn-text">Share &amp; Embed</span>
         </button>
       </div>
     </header>
@@ -88,7 +150,6 @@
     <main class="hud-main">
       <!-- Hero Stats Banner -->
       <section class="hud-hero-banner" id="heroStatsSection">
-        <!-- OVR Rating Hex Badge -->
         <div class="hud-ovr-card">
           <div class="hud-ovr-hex">
             <div class="hud-ovr-inner">
@@ -99,9 +160,7 @@
           </div>
         </div>
 
-        <!-- Stats Grid -->
         <div class="hud-stats-grid">
-          <!-- Total Games -->
           <div class="hud-stat-box">
             <div class="hud-stat-icon-wrap icon-cyan">
               <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2">
@@ -118,7 +177,6 @@
             </div>
           </div>
 
-          <!-- 100% Completions -->
           <div class="hud-stat-box">
             <div class="hud-stat-icon-wrap icon-gold">
               <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2">
@@ -131,7 +189,6 @@
             </div>
           </div>
 
-          <!-- Completion Rate -->
           <div class="hud-stat-box">
             <div class="hud-stat-icon-wrap icon-crimson">
               <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2">
@@ -148,7 +205,6 @@
             </div>
           </div>
 
-          <!-- Total Playtime -->
           <div class="hud-stat-box">
             <div class="hud-stat-icon-wrap icon-purple">
               <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2">
@@ -166,7 +222,7 @@
 
       <!-- External Gaming Profile Hub Links -->
       <nav class="hud-profile-links-bar" id="profileLinksBar" aria-label="External Gaming Profiles">
-        <a href="https://steamcommunity.com/profiles/76561198423209668" target="_blank" rel="noopener noreferrer" class="hud-profile-link-pill link-steam" id="profileLinkSteam">
+        <a href="#" target="_blank" rel="noopener noreferrer" class="hud-profile-link-pill link-steam" id="profileLinkSteam" style="display: none;">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <path d="M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2Z"/>
             <circle cx="14.5" cy="9.5" r="2.5"/>
@@ -174,7 +230,7 @@
           </svg>
           <span>Steam Profile</span>
         </a>
-        <a href="https://recomplauncher.com/achievements/u/MohandL3G" target="_blank" rel="noopener noreferrer" class="hud-profile-link-pill link-recomp" id="profileLinkRecomp">
+        <a href="#" target="_blank" rel="noopener noreferrer" class="hud-profile-link-pill link-recomp" id="profileLinkRecomp" style="display: none;">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
           </svg>
@@ -193,7 +249,6 @@
 
         <!-- Library Controls Toolbar -->
         <div class="hud-toolbar">
-          <!-- Real-time Search Box -->
           <div class="hud-search-box">
             <svg class="hud-search-icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="11" cy="11" r="8"/>
@@ -203,7 +258,6 @@
             <button class="hud-search-clear" id="searchClearBtn" aria-label="Clear search" style="display: none;">&times;</button>
           </div>
 
-          <!-- Platform Filter Buttons & 100% Toggle -->
           <div class="hud-filter-group" id="platformFilters" role="radiogroup" aria-label="Filter by Platform">
             <button class="hud-filter-btn active" data-platform="all">All</button>
             <button class="hud-filter-btn" data-platform="steam">Steam</button>
@@ -217,7 +271,6 @@
             </button>
           </div>
 
-          <!-- Sort & View Mode Toggles -->
           <div class="hud-toolbar-right">
             <div class="hud-sort-wrap">
               <label for="sortSelect" class="hud-sort-label">SORT:</label>
@@ -246,10 +299,8 @@
           </div>
         </div>
 
-        <!-- Games Grid View -->
-        <div class="hud-games-grid" id="gamesGrid">
-          <!-- Populated by JS -->
-        </div>
+        <!-- Games Grid View (6 columns on desktop) -->
+        <div class="hud-games-grid" id="gamesGrid"></div>
 
         <!-- Games Table View -->
         <div class="hud-games-table-container" id="gamesTableContainer" style="display: none;">
@@ -266,13 +317,11 @@
                 <th class="col-action">VIEW</th>
               </tr>
             </thead>
-            <tbody id="gamesTableBody">
-              <!-- Populated by JS -->
-            </tbody>
+            <tbody id="gamesTableBody"></tbody>
           </table>
         </div>
 
-        <!-- Empty State / Fallback -->
+        <!-- Empty State -->
         <div class="hud-empty-state" id="emptyState" style="display: none;">
           <div class="hud-empty-icon-box">
             <svg viewBox="0 0 24 24" width="48" height="48" fill="none" stroke="#00f0ff" stroke-width="2">
@@ -283,35 +332,20 @@
           </div>
           <h3 class="hud-empty-title">No Games Synced Yet</h3>
           <p class="hud-empty-desc">
-            Your TrophyVault library is currently unpopulated or no games matched your search filter.
-            Trigger a Steam Web API sync or configure your Steam API settings to populate your passport!
+            No games matched your filter, or this vault has not synced integrations yet. Open Settings to configure Steam, RecompLauncher, or CloudRedirect S3.
           </p>
           <div class="hud-empty-actions">
-            <button class="hud-btn hud-btn-primary" id="emptySyncSteamBtn">Sync Steam Now</button>
-            <button class="hud-btn hud-btn-outline" id="emptyRetryBtn">Refresh View</button>
+            <button class="hud-btn hud-btn-primary" id="emptyOpenSettingsBtn">Open Settings</button>
           </div>
         </div>
       </section>
     </main>
-
-    <!-- Footer -->
-    <footer class="hud-footer">
-      <div class="hud-footer-left">
-        <span class="hud-footer-brand">TROPHY<span class="hud-highlight-cyan">VAULT</span> SERVER</span>
-        <span class="hud-footer-divider">•</span>
-        <span class="hud-footer-desc">Self-Hosted Achievements Passport & Embed Engine</span>
-        <span class="hud-footer-divider">•</span>
-        <span class="hud-badge-version" id="appVersionBadge">v0.3.3</span>
-      </div>
-    </footer>
   </div>
 
   <!-- Game Detail Modal -->
   <div class="hud-modal-backdrop" id="gameModal" role="dialog" aria-modal="true" aria-labelledby="modalGameTitle" style="display: none;">
     <div class="hud-modal-card">
       <button class="hud-modal-close" id="gameModalCloseBtn" aria-label="Close dialog">&times;</button>
-      
-      <!-- Modal Banner Header -->
       <div class="hud-modal-banner" id="modalGameBanner">
         <div class="hud-modal-banner-overlay"></div>
         <div class="hud-modal-banner-content">
@@ -319,15 +353,14 @@
           <h2 class="hud-modal-title" id="modalGameTitle">Game Title</h2>
           <div class="hud-modal-meta-row">
             <span class="hud-modal-appid" id="modalGameAppid">AppID: 0</span>
-            <span class="hud-modal-bullet">•</span>
+            <span class="hud-modal-bullet">&bull;</span>
             <span class="hud-modal-playtime" id="modalGamePlaytime">0h 0m</span>
-            <span class="hud-modal-bullet" id="modalGameLastPlayedBullet" style="display: none;">•</span>
+            <span class="hud-modal-bullet" id="modalGameLastPlayedBullet" style="display: none;">&bull;</span>
             <span class="hud-modal-last-played" id="modalGameLastPlayed" style="display: none;"></span>
           </div>
         </div>
       </div>
 
-      <!-- Modal Quick Stats Bar -->
       <div class="hud-modal-stats-bar">
         <div class="hud-modal-stat-item">
           <span class="stat-lbl">PROGRESS</span>
@@ -343,14 +376,12 @@
         </div>
       </div>
 
-      <!-- Modal Progress Bar -->
       <div class="hud-modal-progress-wrap">
         <div class="hud-modal-progress-bar">
           <div class="hud-modal-progress-fill" id="modalGameProgressFill" style="width: 0%;"></div>
         </div>
       </div>
 
-      <!-- Trophy Filter & List -->
       <div class="hud-modal-trophies-section">
         <div class="hud-trophy-filter-row">
           <h3 class="hud-trophy-heading">All Trophies</h3>
@@ -360,10 +391,7 @@
             <button class="pill" data-filter="locked">Locked (<span id="countLockedTrophies">0</span>)</button>
           </div>
         </div>
-
-        <div class="hud-trophies-list" id="modalTrophiesList">
-          <!-- Dynamic Trophy Entries -->
-        </div>
+        <div class="hud-trophies-list" id="modalTrophiesList"></div>
       </div>
     </div>
   </div>
@@ -372,15 +400,13 @@
   <div class="hud-modal-backdrop" id="shareModal" role="dialog" aria-modal="true" aria-labelledby="shareModalTitle" style="display: none;">
     <div class="hud-modal-card hud-share-modal-card">
       <button class="hud-modal-close" id="shareModalCloseBtn" aria-label="Close dialog">&times;</button>
-      
       <div class="hud-share-header">
         <div class="hud-badge-cyan">DYNAMIC EMBEDS</div>
-        <h2 class="hud-modal-title" id="shareModalTitle">Share & Embed Passport</h2>
+        <h2 class="hud-modal-title" id="shareModalTitle">Share &amp; Embed Passport</h2>
         <p class="hud-share-desc">Live vector SVG cards and compact badges for GitHub profiles, Discord, or portfolio sites.</p>
       </div>
 
       <div class="hud-share-content-grid">
-        <!-- Left: Live Preview Frame -->
         <div class="hud-share-preview-panel">
           <div class="hud-preview-frame-wrap">
             <div class="hud-preview-header">
@@ -399,107 +425,59 @@
           </div>
         </div>
 
-        <!-- Right: Embed Configuration & Copy Snippets -->
         <div class="hud-share-config-panel">
-          <!-- Theme Selector -->
           <div class="hud-config-group">
             <label class="hud-config-label">PASSPORT THEME</label>
             <div class="hud-theme-chips" id="themeChips">
-              <button class="hud-theme-chip active" data-theme="blue" style="--chip-color: #00f0ff;">
-                <span class="chip-dot"></span>Blue
-              </button>
-              <button class="hud-theme-chip" data-theme="gold" style="--chip-color: #ffd700;">
-                <span class="chip-dot"></span>Gold
-              </button>
-              <button class="hud-theme-chip" data-theme="green" style="--chip-color: #00ff88;">
-                <span class="chip-dot"></span>Green
-              </button>
-              <button class="hud-theme-chip" data-theme="purple" style="--chip-color: #bb86fc;">
-                <span class="chip-dot"></span>Purple
-              </button>
-              <button class="hud-theme-chip" data-theme="red" style="--chip-color: #ff3366;">
-                <span class="chip-dot"></span>Red
-              </button>
+              <button class="hud-theme-chip active" data-theme="blue" style="--chip-color: #00f0ff;"><span class="chip-dot"></span>Blue</button>
+              <button class="hud-theme-chip" data-theme="gold" style="--chip-color: #ffd700;"><span class="chip-dot"></span>Gold</button>
+              <button class="hud-theme-chip" data-theme="green" style="--chip-color: #00ff88;"><span class="chip-dot"></span>Green</button>
+              <button class="hud-theme-chip" data-theme="purple" style="--chip-color: #bb86fc;"><span class="chip-dot"></span>Purple</button>
+              <button class="hud-theme-chip" data-theme="red" style="--chip-color: #ff3366;"><span class="chip-dot"></span>Red</button>
             </div>
           </div>
 
-          <!-- Format & Mode Selector -->
           <div class="hud-config-row">
             <div class="hud-config-group flex-1">
               <label class="hud-config-label">CARD FORMAT</label>
               <select id="embedFormatSelect" class="hud-select">
-                <option value="passport">Overall Passport (1200×850)</option>
-                <option value="badge">Compact Badge (400×100)</option>
+                <option value="passport">Overall Passport (1200x850)</option>
+                <option value="badge">Compact Badge (400x100)</option>
                 <option value="single">Single Game Passport</option>
               </select>
             </div>
-
             <div class="hud-config-group flex-1" id="singleGameGroup" style="display: none;">
               <label class="hud-config-label">TARGET GAME</label>
-              <select id="singleGameSelect" class="hud-select">
-                <!-- Dynamically populated from loaded games -->
-              </select>
+              <select id="singleGameSelect" class="hud-select"></select>
             </div>
           </div>
 
-          <!-- Embed Code Snippets -->
           <div class="hud-snippets-list">
-            <!-- GitHub Profile Markdown -->
             <div class="hud-snippet-item">
               <div class="hud-snippet-head">
                 <span class="snippet-type">GitHub Profile Markdown</span>
-                <button class="hud-copy-btn" data-target="ghMarkdown">
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
-                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
-                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-                  </svg>
-                  <span>Copy</span>
-                </button>
+                <button class="hud-copy-btn" data-target="ghMarkdown"><span>Copy</span></button>
               </div>
               <input type="text" readonly id="ghMarkdownSnippet" class="hud-snippet-input">
             </div>
-
-            <!-- Compact Badge Markdown -->
             <div class="hud-snippet-item">
               <div class="hud-snippet-head">
                 <span class="snippet-type">Compact Badge Markdown</span>
-                <button class="hud-copy-btn" data-target="badgeMarkdown">
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
-                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
-                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-                  </svg>
-                  <span>Copy</span>
-                </button>
+                <button class="hud-copy-btn" data-target="badgeMarkdown"><span>Copy</span></button>
               </div>
               <input type="text" readonly id="badgeMarkdownSnippet" class="hud-snippet-input">
             </div>
-
-            <!-- HTML <img> Tag -->
             <div class="hud-snippet-item">
               <div class="hud-snippet-head">
                 <span class="snippet-type">HTML Image Tag</span>
-                <button class="hud-copy-btn" data-target="htmlTag">
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
-                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
-                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-                  </svg>
-                  <span>Copy</span>
-                </button>
+                <button class="hud-copy-btn" data-target="htmlTag"><span>Copy</span></button>
               </div>
               <input type="text" readonly id="htmlTagSnippet" class="hud-snippet-input">
             </div>
-
-            <!-- Direct SVG URL -->
             <div class="hud-snippet-item">
               <div class="hud-snippet-head">
                 <span class="snippet-type">Direct SVG URL</span>
-                <button class="hud-copy-btn" data-target="directUrl">
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
-                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
-                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-                  </svg>
-                  <span>Copy</span>
-                </button>
+                <button class="hud-copy-btn" data-target="directUrl"><span>Copy</span></button>
               </div>
               <input type="text" readonly id="directUrlSnippet" class="hud-snippet-input">
             </div>
@@ -509,24 +487,94 @@
     </div>
   </div>
 
-  <!-- Settings Modal -->
+  <!-- Sign In / Register Modal -->
+  <div class="hud-modal-backdrop" id="authModal" role="dialog" aria-modal="true" aria-labelledby="authModalTitle" style="display: none;">
+    <div class="hud-modal-card hud-auth-modal-card">
+      <button class="hud-modal-close" id="authModalCloseBtn" aria-label="Close dialog">&times;</button>
+
+      <div class="hud-share-header">
+        <div class="hud-badge-cyan">ACCOUNT ACCESS</div>
+        <h2 class="hud-modal-title" id="authModalTitle">Sign In to TrophyVault</h2>
+      </div>
+
+      <div class="hud-tabs-bar" id="authModeTabs">
+        <button type="button" class="hud-tab-btn active" data-auth-tab="login" id="authTabLogin">Sign In</button>
+        <button type="button" class="hud-tab-btn" data-auth-tab="register" id="authTabRegister" style="display: none;">Create Account</button>
+      </div>
+
+      <form id="loginForm" class="hud-settings-sections">
+        <div class="hud-form-group">
+          <label for="loginUsername" class="hud-form-label">USERNAME</label>
+          <div class="hud-input-frame">
+            <input type="text" id="loginUsername" class="hud-input-field" required autocomplete="username" placeholder="Username">
+          </div>
+        </div>
+        <div class="hud-form-group">
+          <label for="loginPassword" class="hud-form-label">PASSWORD</label>
+          <div class="hud-input-frame">
+            <input type="password" id="loginPassword" class="hud-input-field" required autocomplete="current-password" placeholder="Password">
+          </div>
+        </div>
+        <button type="submit" class="hud-btn hud-btn-primary glow-button hud-btn-block" id="loginSubmitBtn">Sign In</button>
+      </form>
+
+      <form id="registerForm" class="hud-settings-sections" style="display: none;">
+        <div class="hud-form-group">
+          <label for="registerUsername" class="hud-form-label">USERNAME</label>
+          <div class="hud-input-frame">
+            <input type="text" id="registerUsername" class="hud-input-field" minlength="3" maxlength="32" required autocomplete="username" placeholder="hunter_name">
+          </div>
+        </div>
+        <div class="hud-form-group">
+          <label for="registerDisplayName" class="hud-form-label">DISPLAY NAME (OPTIONAL)</label>
+          <div class="hud-input-frame">
+            <input type="text" id="registerDisplayName" class="hud-input-field" maxlength="64" placeholder="Shown on showcase">
+          </div>
+        </div>
+        <div class="hud-form-group" id="registerInviteGroup" style="display: none;">
+          <label for="registerInviteCode" class="hud-form-label">INVITE CODE <span class="hud-form-required">*</span></label>
+          <div class="hud-input-frame">
+            <input type="text" id="registerInviteCode" class="hud-input-field" placeholder="tv-inv-...">
+          </div>
+        </div>
+        <div class="hud-form-group">
+          <label for="registerPassword" class="hud-form-label">PASSWORD (MIN 8 CHARS)</label>
+          <div class="hud-input-frame">
+            <input type="password" id="registerPassword" class="hud-input-field" minlength="8" maxlength="128" required autocomplete="new-password" placeholder="Minimum 8 characters">
+          </div>
+        </div>
+        <button type="submit" class="hud-btn hud-btn-primary glow-button hud-btn-block" id="registerSubmitBtn">Create Account</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Tabbed Settings, Server Admin & About Modal -->
   <div class="hud-modal-backdrop" id="settingsModal" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
     <div class="hud-modal-card hud-settings-modal-card">
       <button class="hud-modal-close" id="settingsModalCloseBtn" aria-label="Close modal">&times;</button>
 
       <div class="hud-share-header">
-        <div class="hud-badge-cyan">CONFIGURATION</div>
+        <div class="hud-badge-cyan">CONTROL CENTER</div>
         <h2 class="hud-modal-title" id="settingsModalTitle">TrophyVault Settings</h2>
-        <p class="hud-share-desc">Manage profile links, avatar, Steam Web API, RecompLauncher, and CloudRedirect RustFS S3 sync.</p>
+        <p class="hud-share-desc" id="settingsModalSub">Manage your vault profile, sync integrations, security, and app details.</p>
       </div>
 
-      <div class="hud-settings-sections">
-        <!-- Setting 1: Profile, Avatar & External Links -->
+      <!-- Navigation Tabs -->
+      <div class="hud-tabs-bar" id="settingsTabsBar">
+        <button type="button" class="hud-tab-btn" data-settings-tab="profile" id="tabBtnProfile">Profile</button>
+        <button type="button" class="hud-tab-btn" data-settings-tab="sync" id="tabBtnSync">Sync &amp; Refresh</button>
+        <button type="button" class="hud-tab-btn" data-settings-tab="account" id="tabBtnAccount">Account</button>
+        <button type="button" class="hud-tab-btn" data-settings-tab="admin" id="tabBtnAdmin" style="display: none;">Server Admin</button>
+        <button type="button" class="hud-tab-btn active" data-settings-tab="about" id="tabBtnAbout">About</button>
+      </div>
+
+      <!-- TAB 1: Profile & Links -->
+      <div class="hud-settings-tab-panel" id="tabPanelProfile" style="display: none;">
         <div class="hud-settings-section">
           <div class="hud-settings-section-head">
             <div>
-              <h3 class="hud-settings-section-title">1. Profile, Avatar &amp; External Links</h3>
-              <p class="hud-settings-section-sub">Customize your display name, slogan, square avatar, and central hub profile links.</p>
+              <h3 class="hud-settings-section-title">Profile, Avatar &amp; External Links</h3>
+              <p class="hud-settings-section-sub">Customize your showcase display name, slogan, square avatar, and hub links.</p>
             </div>
           </div>
 
@@ -541,181 +589,361 @@
                     <line x1="12" y1="3" x2="12" y2="15"/>
                   </svg>
                   <span class="hint-title">Click or Drop</span>
-                  <span class="hint-sub">Auto-fit square avatar</span>
+                  <span class="hint-sub">Square avatar</span>
                 </div>
                 <input type="file" id="avatarFileInput" accept="image/png,image/jpeg,image/webp,image/gif" style="display: none;">
               </div>
-
               <div class="hud-avatar-actions-row">
                 <button type="button" class="hud-btn hud-btn-outline hud-btn-sm" id="avatarChooseFileBtn">Choose Image</button>
-                <button type="button" class="hud-btn hud-btn-primary hud-btn-sm" id="avatarSaveBtn">Upload Avatar</button>
-                <button type="button" class="hud-btn hud-btn-danger hud-btn-sm" id="avatarDeleteBtn" title="Remove custom avatar">Remove Avatar</button>
+                <button type="button" class="hud-btn hud-btn-primary hud-btn-sm" id="avatarSaveBtn">Upload</button>
+                <button type="button" class="hud-btn hud-btn-danger hud-btn-sm" id="avatarDeleteBtn">Remove</button>
               </div>
             </div>
 
             <div class="hud-profile-fields">
               <div class="hud-form-group">
-                <label for="settingsUsername" class="hud-form-label">USERNAME</label>
+                <label for="settingsUsername" class="hud-form-label">DISPLAY NAME</label>
                 <div class="hud-input-frame">
-                  <input type="text" id="settingsUsername" class="hud-input-field" maxlength="32" placeholder="MohandL3G" autocomplete="off">
+                  <input type="text" id="settingsUsername" class="hud-input-field" maxlength="64" placeholder="MohandL3G" autocomplete="off">
                 </div>
               </div>
-
               <div class="hud-form-group">
                 <label for="settingsSlogan" class="hud-form-label">SLOGAN</label>
                 <div class="hud-input-frame">
-                  <input type="text" id="settingsSlogan" class="hud-input-field" maxlength="64" placeholder="Optional hunter slogan or title" autocomplete="off">
+                  <input type="text" id="settingsSlogan" class="hud-input-field" maxlength="128" placeholder="Optional hunter slogan" autocomplete="off">
                 </div>
               </div>
-
               <div class="hud-form-group">
                 <label for="settingsSteamProfileUrl" class="hud-form-label">STEAM PROFILE URL</label>
                 <div class="hud-input-frame">
-                  <input type="url" id="settingsSteamProfileUrl" class="hud-input-field" placeholder="https://steamcommunity.com/profiles/76561198423209668" autocomplete="off">
+                  <input type="url" id="settingsSteamProfileUrl" class="hud-input-field" placeholder="https://steamcommunity.com/profiles/..." autocomplete="off">
                 </div>
               </div>
-
               <div class="hud-form-group">
                 <label for="settingsRecompLauncherUrl" class="hud-form-label">RECOMPLAUNCHER PROFILE URL</label>
                 <div class="hud-input-frame">
-                  <input type="url" id="settingsRecompLauncherUrl" class="hud-input-field" placeholder="https://recomplauncher.com/achievements/u/MohandL3G" autocomplete="off">
+                  <input type="url" id="settingsRecompLauncherUrl" class="hud-input-field" placeholder="https://recomplauncher.com/achievements/u/..." autocomplete="off">
                 </div>
               </div>
             </div>
           </div>
         </div>
+        <div class="hud-modal-footer">
+          <button type="button" class="hud-btn hud-btn-primary glow-button" id="saveProfileBtn">Save Profile</button>
+        </div>
+      </div>
 
-        <!-- Setting 2: Steam Web API -->
-        <div class="hud-settings-section">
-          <div class="hud-settings-section-head">
-            <div>
-              <h3 class="hud-settings-section-title">2. Steam Web API</h3>
-              <p class="hud-settings-section-sub">Direct non-blocking sync of owned games, playtime, and achievement manifests.</p>
-            </div>
-            <span class="hud-status-pill" id="steamKeyStatusPill">CHECKING...</span>
-          </div>
-
-          <div class="hud-settings-grid">
-            <div class="hud-form-group">
-              <label for="settingsSteamId" class="hud-form-label">STEAM ID (64-BIT)</label>
-              <div class="hud-input-frame">
-                <input type="text" id="settingsSteamId" class="hud-input-field" placeholder="76561198423209668" autocomplete="off">
+      <!-- TAB 2: Sync & Integrations -->
+      <div class="hud-settings-tab-panel" id="tabPanelSync" style="display: none;">
+        <div class="hud-settings-sections">
+          <!-- Library Refresh Card -->
+          <div class="hud-settings-section">
+            <div class="hud-settings-section-head" style="align-items: center;">
+              <div>
+                <h3 class="hud-settings-section-title">Library Data Cache</h3>
+                <p class="hud-settings-section-sub">Reload cached showcase metrics and games from the SQLite database.</p>
               </div>
-            </div>
-
-            <div class="hud-form-group">
-              <label for="settingsCooldownSecs" class="hud-form-label">SYNC COOLDOWN (SECONDS)</label>
-              <div class="hud-input-frame">
-                <input type="number" id="settingsCooldownSecs" class="hud-input-field" min="0" step="10" placeholder="300">
-              </div>
+              <button type="button" class="hud-btn hud-btn-outline hud-btn-sm" id="settingsRefreshBtn">
+                <svg class="hud-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/>
+                </svg>
+                <span>Refresh Data</span>
+              </button>
             </div>
           </div>
 
-          <div class="hud-form-group">
-            <label for="settingsSteamApiKey" class="hud-form-label">STEAM API KEY</label>
-            <div class="hud-input-frame">
-              <input type="password" id="settingsSteamApiKey" class="hud-input-field" placeholder="Enter Steam Web API key (leave blank to keep existing)" autocomplete="off">
+          <!-- Steam Web API -->
+          <div class="hud-settings-section">
+            <div class="hud-settings-section-head">
+              <div>
+                <h3 class="hud-settings-section-title">Steam Web API</h3>
+                <p class="hud-settings-section-sub">Sync owned games, playtime, and achievement manifests.</p>
+              </div>
+              <span class="hud-status-pill" id="steamKeyStatusPill">CHECKING...</span>
             </div>
-            <p class="hud-form-help" id="steamSyncMetaText">Last sync: Never</p>
+            <div class="hud-settings-grid">
+              <div class="hud-form-group">
+                <label for="settingsSteamId" class="hud-form-label">STEAM ID (64-BIT)</label>
+                <div class="hud-input-frame">
+                  <input type="text" id="settingsSteamId" class="hud-input-field" placeholder="76561198..." autocomplete="off">
+                </div>
+              </div>
+              <div class="hud-form-group">
+                <label for="settingsCooldownSecs" class="hud-form-label">AUTO-SYNC COOLDOWN (SECONDS)</label>
+                <div class="hud-input-frame">
+                  <input type="number" id="settingsCooldownSecs" class="hud-input-field" min="0" step="10" placeholder="300">
+                </div>
+              </div>
+            </div>
+            <div class="hud-form-group">
+              <label for="settingsSteamApiKey" class="hud-form-label">STEAM API KEY</label>
+              <div class="hud-input-frame">
+                <input type="password" id="settingsSteamApiKey" class="hud-input-field" placeholder="Enter Steam Web API key" autocomplete="off">
+              </div>
+            </div>
+            <div class="hud-settings-section-head" style="align-items: center;">
+              <p class="hud-form-help" id="steamSyncMetaText" style="margin: 0;">Last sync: Never</p>
+              <button type="button" class="hud-btn hud-btn-outline hud-btn-sm" id="settingsForceSyncBtn">Sync Steam Now</button>
+            </div>
+          </div>
+
+          <!-- RecompLauncher -->
+          <div class="hud-settings-section">
+            <div class="hud-settings-section-head">
+              <div>
+                <h3 class="hud-settings-section-title">RecompLauncher Public Profile</h3>
+                <p class="hud-settings-section-sub">Sync tracked recomp/decomp games and achievements.</p>
+              </div>
+              <span class="hud-status-pill pill-muted" id="rlStatusPill">NOT CONFIGURED</span>
+            </div>
+            <div class="hud-form-group">
+              <label for="settingsRlUsername" class="hud-form-label">RECOMPLAUNCHER USERNAME</label>
+              <div class="hud-input-frame">
+                <input type="text" id="settingsRlUsername" class="hud-input-field" placeholder="Username" autocomplete="off">
+              </div>
+            </div>
+            <div class="hud-settings-section-head" style="align-items: center;">
+              <p class="hud-form-help" id="rlSyncMetaText" style="margin: 0;">Last sync: Never</p>
+              <button type="button" class="hud-btn hud-btn-outline hud-btn-sm" id="settingsForceSyncRlBtn">Sync RecompLauncher Now</button>
+            </div>
+          </div>
+
+          <!-- CloudRedirect S3 -->
+          <div class="hud-settings-section">
+            <div class="hud-settings-section-head">
+              <div>
+                <h3 class="hud-settings-section-title">CloudRedirect S3</h3>
+                <p class="hud-settings-section-sub">Monotonically merge offline/Family-shared Steam stats &amp; unlocks from S3.</p>
+              </div>
+              <span class="hud-status-pill pill-muted" id="crStatusPill">NOT CONFIGURED</span>
+            </div>
+            <div class="hud-settings-grid">
+              <div class="hud-form-group">
+                <label for="settingsCrEndpoint" class="hud-form-label">S3 ENDPOINT URL</label>
+                <div class="hud-input-frame">
+                  <input type="url" id="settingsCrEndpoint" class="hud-input-field" placeholder="https://s3.example.com" autocomplete="off">
+                </div>
+              </div>
+              <div class="hud-form-group">
+                <label for="settingsCrBucket" class="hud-form-label">S3 BUCKET</label>
+                <div class="hud-input-frame">
+                  <input type="text" id="settingsCrBucket" class="hud-input-field" placeholder="cloudredirect" autocomplete="off">
+                </div>
+              </div>
+              <div class="hud-form-group">
+                <label for="settingsCrAccountId" class="hud-form-label">STEAM ACCOUNT ID (32-BIT)</label>
+                <div class="hud-input-frame">
+                  <input type="text" id="settingsCrAccountId" class="hud-input-field" placeholder="462943940" autocomplete="off">
+                </div>
+              </div>
+              <div class="hud-form-group">
+                <label for="settingsCrAccessKey" class="hud-form-label">S3 ACCESS KEY</label>
+                <div class="hud-input-frame">
+                  <input type="password" id="settingsCrAccessKey" class="hud-input-field" placeholder="Enter S3 access key" autocomplete="off">
+                </div>
+              </div>
+            </div>
+            <div class="hud-form-group">
+              <label for="settingsCrSecretKey" class="hud-form-label">S3 SECRET KEY</label>
+              <div class="hud-input-frame">
+                <input type="password" id="settingsCrSecretKey" class="hud-input-field" placeholder="Enter S3 secret key" autocomplete="off">
+              </div>
+            </div>
+            <div class="hud-settings-section-head" style="align-items: center;">
+              <p class="hud-form-help" id="crSyncMetaText" style="margin: 0;">Last sync: Never</p>
+              <button type="button" class="hud-btn hud-btn-outline hud-btn-sm" id="settingsForceSyncCrBtn">Sync CloudRedirect Now</button>
+            </div>
           </div>
         </div>
-
-        <!-- Setting 3: RecompLauncher Public Profile -->
-        <div class="hud-settings-section">
-          <div class="hud-settings-section-head">
-            <div>
-              <h3 class="hud-settings-section-title">3. RecompLauncher Public Profile</h3>
-              <p class="hud-settings-section-sub">Read-only sync of decomp/recomp games, achievements, and playtime from your public RecompLauncher profile.</p>
-            </div>
-            <span class="hud-status-pill pill-muted" id="rlStatusPill">NOT CONFIGURED</span>
-          </div>
-
-          <div class="hud-form-group">
-            <label for="settingsRlUsername" class="hud-form-label">RECOMPLAUNCHER USERNAME</label>
-            <div class="hud-input-frame">
-              <input type="text" id="settingsRlUsername" class="hud-input-field" placeholder="MohandL3G" autocomplete="off">
-            </div>
-          </div>
-
-          <div class="hud-settings-section-head" style="align-items: center;">
-            <p class="hud-form-help" id="rlSyncMetaText" style="margin: 0;">Last sync: Never</p>
-            <button type="button" class="hud-btn hud-btn-outline hud-btn-sm" id="settingsForceSyncRlBtn">Force Sync RecompLauncher</button>
-          </div>
+        <div class="hud-modal-footer">
+          <button type="button" class="hud-btn hud-btn-primary glow-button" id="settingsSaveBtn">Save Integrations</button>
         </div>
+      </div>
 
-        <!-- Setting 4: CloudRedirect RustFS S3 -->
-        <div class="hud-settings-section">
-          <div class="hud-settings-section-head">
+      <!-- TAB 3: Account & Security -->
+      <div class="hud-settings-tab-panel" id="tabPanelAccount" style="display: none;">
+        <div class="hud-settings-sections">
+          <div class="hud-settings-section">
+            <div class="hud-settings-section-head">
+              <div>
+                <h3 class="hud-settings-section-title">Signed-In Account</h3>
+                <p class="hud-settings-section-sub" id="accountIdentitySub">Signed in</p>
+              </div>
+              <button type="button" class="hud-btn hud-btn-outline hud-btn-sm" id="logoutBtn">Sign Out</button>
+            </div>
+          </div>
+
+          <div class="hud-settings-section">
+            <h3 class="hud-settings-section-title">Change Password</h3>
+            <div class="hud-settings-grid">
+              <div class="hud-form-group">
+                <label for="accountCurrentPassword" class="hud-form-label">CURRENT PASSWORD</label>
+                <div class="hud-input-frame">
+                  <input type="password" id="accountCurrentPassword" class="hud-input-field" autocomplete="current-password">
+                </div>
+              </div>
+              <div class="hud-form-group">
+                <label for="accountNewPassword" class="hud-form-label">NEW PASSWORD (MIN 8 CHARS)</label>
+                <div class="hud-input-frame">
+                  <input type="password" id="accountNewPassword" class="hud-input-field" minlength="8" autocomplete="new-password">
+                </div>
+              </div>
+            </div>
             <div>
-              <h3 class="hud-settings-section-title">4. CloudRedirect RustFS S3</h3>
-              <p class="hud-settings-section-sub">Monotonically merge offline/Family-shared Steam playtime and achievement unlocks from your RustFS bucket.</p>
-            </div>
-            <span class="hud-status-pill pill-muted" id="crStatusPill">NOT CONFIGURED</span>
-          </div>
-
-          <div class="hud-settings-grid">
-            <div class="hud-form-group">
-              <label for="settingsCrEndpoint" class="hud-form-label">S3 ENDPOINT URL</label>
-              <div class="hud-input-frame">
-                <input type="url" id="settingsCrEndpoint" class="hud-input-field" placeholder="http://192.168.0.100:9000" autocomplete="off">
-              </div>
-            </div>
-
-            <div class="hud-form-group">
-              <label for="settingsCrBucket" class="hud-form-label">S3 BUCKET</label>
-              <div class="hud-input-frame">
-                <input type="text" id="settingsCrBucket" class="hud-input-field" placeholder="cloudredirect" autocomplete="off">
-              </div>
-            </div>
-
-            <div class="hud-form-group">
-              <label for="settingsCrAccountId" class="hud-form-label">STEAM ACCOUNT ID (32-BIT)</label>
-              <div class="hud-input-frame">
-                <input type="text" id="settingsCrAccountId" class="hud-input-field" placeholder="462943940" autocomplete="off">
-              </div>
-            </div>
-
-            <div class="hud-form-group">
-              <label for="settingsCrAccessKey" class="hud-form-label">S3 ACCESS KEY</label>
-              <div class="hud-input-frame">
-                <input type="password" id="settingsCrAccessKey" class="hud-input-field" placeholder="Enter S3 access key (leave blank to keep existing)" autocomplete="off">
-              </div>
+              <button type="button" class="hud-btn hud-btn-outline hud-btn-sm" id="changePasswordBtn">Update Password</button>
             </div>
           </div>
 
-          <div class="hud-form-group">
-            <label for="settingsCrSecretKey" class="hud-form-label">S3 SECRET KEY</label>
-            <div class="hud-input-frame">
-              <input type="password" id="settingsCrSecretKey" class="hud-input-field" placeholder="Enter S3 secret key (leave blank to keep existing)" autocomplete="off">
+          <div class="hud-settings-section">
+            <div class="hud-settings-section-head" style="align-items: center;">
+              <div>
+                <h3 class="hud-settings-section-title">Personal API Key</h3>
+                <p class="hud-settings-section-sub">Used as a Bearer token for scripted POST /api/sync uploads.</p>
+              </div>
+              <span class="hud-status-pill pill-muted" id="apiKeyStatusPill">NOT SET</span>
+            </div>
+            <div id="revealedApiKeyBox" class="hud-secret-reveal" style="display: none;">
+              <input type="text" readonly id="revealedApiKeyInput" class="hud-snippet-input">
+              <button type="button" class="hud-btn hud-btn-outline hud-btn-sm" id="copyRevealedApiKeyBtn">Copy</button>
+            </div>
+            <div class="hud-avatar-actions-row">
+              <button type="button" class="hud-btn hud-btn-outline hud-btn-sm" id="rotateApiKeyBtn">Generate / Rotate Key</button>
+              <button type="button" class="hud-btn hud-btn-danger hud-btn-sm" id="revokeApiKeyBtn">Revoke Key</button>
             </div>
           </div>
 
-          <div class="hud-settings-section-head" style="align-items: center;">
-            <p class="hud-form-help" id="crSyncMetaText" style="margin: 0;">Last sync: Never</p>
-            <button type="button" class="hud-btn hud-btn-outline hud-btn-sm" id="settingsForceSyncCrBtn">Force Sync CloudRedirect</button>
-          </div>
-        </div>
-
-        <!-- Admin Password Authorization -->
-        <div class="hud-form-group hud-password-box">
-          <label for="settingsAdminPassword" class="hud-form-label">
-            <svg class="hud-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
-              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
-              <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-            </svg>
-            <span>ADMIN PASSWORD</span>
-            <span class="hud-form-required">*</span>
-          </label>
-          <div class="hud-input-frame">
-            <input type="password" id="settingsAdminPassword" class="hud-input-field" placeholder="Enter Admin Password to save settings, upload avatar, or force sync" autocomplete="current-password">
+          <div class="hud-settings-section">
+            <div class="hud-settings-section-head" style="align-items: center;">
+              <div>
+                <h3 class="hud-settings-section-title">Danger Zone</h3>
+                <p class="hud-settings-section-sub">Clear all games and trophies from your personal vault (keeps account &amp; settings).</p>
+              </div>
+              <button type="button" class="hud-btn hud-btn-danger hud-btn-sm" id="purgeLibraryBtn">Purge Library</button>
+            </div>
           </div>
         </div>
       </div>
 
-      <div class="hud-modal-footer">
-        <button class="hud-btn hud-btn-secondary" id="settingsCancelBtn">Cancel</button>
-        <button class="hud-btn hud-btn-outline" id="settingsForceSyncBtn">Force Sync Steam</button>
-        <button class="hud-btn hud-btn-primary glow-button" id="settingsSaveBtn">Save Settings</button>
+      <!-- TAB 4: Server Admin -->
+      <div class="hud-settings-tab-panel" id="tabPanelAdmin" style="display: none;">
+        <div class="hud-settings-sections">
+          <div class="hud-settings-section">
+            <h3 class="hud-settings-section-title">Server Policies</h3>
+            <div class="hud-settings-grid">
+              <div class="hud-form-group">
+                <label for="adminRegModeSelect" class="hud-form-label">REGISTRATION MODE</label>
+                <select id="adminRegModeSelect" class="hud-select">
+                  <option value="closed">Closed (Admin Creates Users)</option>
+                  <option value="invite">Invite Code Required</option>
+                  <option value="open">Open Sign-Up</option>
+                </select>
+              </div>
+              <div class="hud-form-group">
+                <label for="adminDefaultUserSelect" class="hud-form-label">DEFAULT HOMEPAGE USER</label>
+                <select id="adminDefaultUserSelect" class="hud-select"></select>
+              </div>
+            </div>
+            <label class="hud-checkbox-row">
+              <input type="checkbox" id="adminAllowLanS3Checkbox">
+              <span>Allow non-admin users to configure private/LAN S3 endpoints (e.g. 192.168.x.x)</span>
+            </label>
+            <div>
+              <button type="button" class="hud-btn hud-btn-primary hud-btn-sm" id="adminSaveSettingsBtn">Save Server Policies</button>
+            </div>
+          </div>
+
+          <div class="hud-settings-section">
+            <h3 class="hud-settings-section-title">Users</h3>
+            <div class="hud-settings-grid">
+              <div class="hud-form-group">
+                <label for="adminNewUsername" class="hud-form-label">NEW USERNAME</label>
+                <div class="hud-input-frame">
+                  <input type="text" id="adminNewUsername" class="hud-input-field" placeholder="alice" autocomplete="off">
+                </div>
+              </div>
+              <div class="hud-form-group">
+                <label for="adminNewPassword" class="hud-form-label">INITIAL PASSWORD</label>
+                <div class="hud-input-frame">
+                  <input type="password" id="adminNewPassword" class="hud-input-field" placeholder="Min 8 chars" autocomplete="new-password">
+                </div>
+              </div>
+            </div>
+            <div class="hud-settings-section-head" style="align-items: center;">
+              <select id="adminNewRole" class="hud-select" style="width: auto;">
+                <option value="user">Role: User</option>
+                <option value="admin">Role: Admin</option>
+              </select>
+              <button type="button" class="hud-btn hud-btn-outline hud-btn-sm" id="adminCreateUserBtn">Create User</button>
+            </div>
+            <div id="adminUsersList" class="hud-admin-list"></div>
+          </div>
+
+          <div class="hud-settings-section">
+            <div class="hud-settings-section-head" style="align-items: center;">
+              <div>
+                <h3 class="hud-settings-section-title">Invite Codes</h3>
+                <p class="hud-settings-section-sub">Generate registration codes when Registration Mode is set to Invite Code.</p>
+              </div>
+              <button type="button" class="hud-btn hud-btn-outline hud-btn-sm" id="adminCreateInviteBtn">Generate Invite</button>
+            </div>
+            <div id="revealedInviteBox" class="hud-secret-reveal" style="display: none;">
+              <input type="text" readonly id="revealedInviteInput" class="hud-snippet-input">
+              <button type="button" class="hud-btn hud-btn-outline hud-btn-sm" id="copyRevealedInviteBtn">Copy</button>
+            </div>
+            <div id="adminInvitesList" class="hud-admin-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 5: About (Always accessible) -->
+      <div class="hud-settings-tab-panel" id="tabPanelAbout" style="display: none;">
+        <div class="hud-settings-sections">
+          <div class="hud-settings-section hud-about-card">
+            <div class="hud-about-head">
+              <div class="hud-logo-badge">
+                <svg class="hud-icon logo-icon" viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/>
+                  <path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/>
+                  <path d="M4 22h16"/>
+                  <path d="M10 14.66V17c0 .55-.45 1-1 1H8c-.55 0-1 .45-1 1v1c0 .55.45 1 1 1h8c.55 0 1-.45 1-1v-1c0-.55-.45-1-1-1h-1c-.55 0-1-.45-1-1v-2.34"/>
+                  <path d="M18 4H6v6c0 3.31 2.69 6 6 6s6-2.69 6-6V4z"/>
+                </svg>
+              </div>
+              <div>
+                <div class="hud-title-row">
+                  <h3 class="hud-settings-section-title" style="font-size: 1.1rem;">TROPHYVAULT SERVER</h3>
+                  <span class="hud-badge-version" id="appVersionBadge">v0.4.0</span>
+                </div>
+                <p class="hud-settings-section-sub">Self-Hosted Multi-User Achievements Passport &amp; SVG Showcase Engine</p>
+              </div>
+            </div>
+
+            <div class="hud-about-details">
+              <p>TrophyVault unifies Steam Web API, RecompLauncher public profiles, and CloudRedirect RustFS S3 progress into clean gamer passports and real-time GitHub profile SVG cards.</p>
+              <div class="hud-about-links">
+                <a href="https://github.com/MohandL3G/TrophyVault" target="_blank" rel="noopener noreferrer" class="hud-btn hud-btn-outline hud-btn-sm">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor">
+                    <path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z"/>
+                  </svg>
+                  <span>MohandL3G/TrophyVault on GitHub</span>
+                </a>
+                <a href="https://github.com/MohandL3G" target="_blank" rel="noopener noreferrer" class="hud-btn hud-btn-outline hud-btn-sm">
+                  <span>Author: MohandL3G</span>
+                </a>
+              </div>
+            </div>
+          </div>
+
+          <div class="hud-settings-section" id="aboutSignInNotice" style="display: none;">
+            <div class="hud-settings-section-head" style="align-items: center;">
+              <div>
+                <h3 class="hud-settings-section-title">Sign In to Manage Settings</h3>
+                <p class="hud-settings-section-sub">Sign in with your account to edit your profile, sync integrations, and API keys.</p>
+              </div>
+              <button type="button" class="hud-btn hud-btn-primary hud-btn-sm" id="aboutSignInBtn">Sign In</button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </div>

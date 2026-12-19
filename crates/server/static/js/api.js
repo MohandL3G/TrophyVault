@@ -1,6 +1,6 @@
 /**
  * TrophyVault Web Showcase - API Client Module
- * Provides unified fetching and data normalization for TrophyVault REST endpoints.
+ * Multi-user REST client using HttpOnly cookie sessions and scoped /api/u/{username} routes.
  */
 
 export class TrophyVaultApi {
@@ -8,207 +8,246 @@ export class TrophyVaultApi {
     this.baseUrl = baseUrl;
   }
 
-  /**
-   * Health check endpoint
-   */
+  userPrefix(username = '') {
+    const clean = (username || '').trim();
+    return clean ? `/api/u/${encodeURIComponent(clean)}` : '/api';
+  }
+
+  async requestJson(path, options = {}) {
+    const res = await fetch(`${this.baseUrl}${path}`, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      ...options,
+      headers: {
+        'Accept': 'application/json',
+        ...(options.headers || {})
+      }
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(data?.message || `HTTP ${res.status}`);
+    }
+    return data;
+  }
+
   async getHealth() {
     try {
-      const res = await fetch(`${this.baseUrl}/api/health`, {
-        cache: 'no-store',
-        headers: { 'Accept': 'application/json' }
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return await res.json();
+      return await this.requestJson('/api/health');
     } catch (err) {
       console.warn('[TrophyVaultApi] getHealth failed:', err);
       return null;
     }
   }
 
-  /**
-   * Fetch library statistics
-   */
-  async getStats() {
+  async getAuthMe() {
     try {
-      const res = await fetch(`${this.baseUrl}/api/stats`, {
-        cache: 'no-store',
-        headers: { 'Accept': 'application/json' }
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return await res.json();
+      return await this.requestJson('/api/auth/me');
+    } catch (err) {
+      console.warn('[TrophyVaultApi] getAuthMe failed:', err);
+      return { setup_required: false, registration_mode: 'closed', default_username: '', user: null };
+    }
+  }
+
+  async setupAdmin(payload) {
+    return await this.requestJson('/api/auth/setup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+  }
+
+  async login(payload) {
+    return await this.requestJson('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+  }
+
+  async register(payload) {
+    return await this.requestJson('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+  }
+
+  async logout() {
+    return await this.requestJson('/api/auth/logout', { method: 'POST' });
+  }
+
+  async changePassword(payload) {
+    return await this.requestJson('/api/auth/password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+  }
+
+  async manageApiKey(action = 'rotate') {
+    return await this.requestJson('/api/auth/api-key', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action })
+    });
+  }
+
+  async getPublicUsers() {
+    try {
+      const data = await this.requestJson('/api/users');
+      return Array.isArray(data) ? data : [];
+    } catch (err) {
+      console.warn('[TrophyVaultApi] getPublicUsers failed:', err);
+      return [];
+    }
+  }
+
+  async getStats(username = '') {
+    try {
+      return await this.requestJson(`${this.userPrefix(username)}/stats`);
     } catch (err) {
       console.warn('[TrophyVaultApi] getStats failed:', err);
       return null;
     }
   }
 
-  /**
-   * Fetch games collection
-   */
-  async getGames() {
+  async getGames(username = '') {
     try {
-      const res = await fetch(`${this.baseUrl}/api/games`, {
-        cache: 'no-store',
-        headers: { 'Accept': 'application/json' }
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      return Array.isArray(data) ? data : (data.games || []);
+      const data = await this.requestJson(`${this.userPrefix(username)}/games`);
+      return Array.isArray(data) ? data : (data?.games || []);
     } catch (err) {
       console.warn('[TrophyVaultApi] getGames failed:', err);
       return [];
     }
   }
 
-  /**
-   * Upload custom profile avatar (PNG binary)
-   */
-  async uploadAvatar(blob, password) {
-    const res = await fetch(`${this.baseUrl}/api/avatar`, {
+  async getGameTrophies(gameId, username = '') {
+    const path = `${this.userPrefix(username)}/games/${encodeURIComponent(gameId)}/trophies`;
+    return await this.requestJson(path);
+  }
+
+  async uploadAvatar(blob) {
+    return await this.requestJson('/api/avatar', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'image/png',
-        'X-Admin-Password': password
-      },
+      headers: { 'Content-Type': 'image/png' },
       body: blob
     });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.message || `Upload failed (HTTP ${res.status})`);
-    }
-    return await res.json();
   }
 
-  /**
-   * Delete custom profile avatar
-   */
-  async deleteAvatar(password) {
-    const res = await fetch(`${this.baseUrl}/api/avatar`, {
-      method: 'DELETE',
-      headers: {
-        'X-Admin-Password': password
-      }
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.message || `Delete failed (HTTP ${res.status})`);
-    }
-    return await res.json();
+  async deleteAvatar() {
+    return await this.requestJson('/api/avatar', { method: 'DELETE' });
   }
 
-  /**
-   * Fetch sanitized server settings and Steam sync status.
-   * When an admin password is provided, includes unredacted CloudRedirect settings
-   * and detailed sync error messages.
-   */
-  async getSettings(password = '') {
+  async getSettings(username = '') {
     try {
-      const headers = { 'Accept': 'application/json' };
-      if (password) {
-        headers['X-Admin-Password'] = password;
-      }
-      const res = await fetch(`${this.baseUrl}/api/settings`, {
-        cache: 'no-store',
-        headers
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return await res.json();
+      const qs = username ? `?user=${encodeURIComponent(username)}` : '';
+      return await this.requestJson(`/api/settings${qs}`);
     } catch (err) {
       console.warn('[TrophyVaultApi] getSettings failed:', err);
       return null;
     }
   }
 
-  /**
-   * Update server settings (requires Admin Password)
-   */
-  async updateSettings(payload, password) {
-    const res = await fetch(`${this.baseUrl}/api/settings`, {
+  async updateSettings(payload) {
+    return await this.requestJson('/api/settings', {
       method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Admin-Password': password
-      },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.message || `Settings update failed (HTTP ${res.status})`);
-    }
-    return await res.json();
   }
 
-  /**
-   * Trigger non-blocking Steam Web API sync
-   */
-  async syncSteam({ force = false, password = '' } = {}) {
-    const headers = { 'Accept': 'application/json' };
-    if (force && password) {
-      headers['X-Admin-Password'] = password;
-    }
-    const query = force ? '?force=true' : '';
-    const res = await fetch(`${this.baseUrl}/api/sync/steam${query}`, {
-      method: 'POST',
-      headers
+  async purgeLibrary() {
+    return await this.requestJson('/api/purge', { method: 'POST' });
+  }
+
+  buildSyncQuery({ force = false, username = '' } = {}) {
+    const params = new URLSearchParams();
+    if (force) params.set('force', 'true');
+    if (username) params.set('user', username);
+    const str = params.toString();
+    return str ? `?${str}` : '';
+  }
+
+  async syncSteam({ force = false, username = '' } = {}) {
+    return await this.requestJson(`/api/sync/steam${this.buildSyncQuery({ force, username })}`, {
+      method: 'POST'
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.message || `Steam sync failed (HTTP ${res.status})`);
-    }
-    return data;
   }
 
-  /**
-   * Trigger non-blocking RecompLauncher public-profile sync
-   */
-  async triggerRecompLauncherSync({ force = false, password = '' } = {}) {
-    const headers = { 'Accept': 'application/json' };
-    if (force && password) {
-      headers['X-Admin-Password'] = password;
-    }
-    const query = force ? '?force=true' : '';
-    const res = await fetch(`${this.baseUrl}/api/sync/recomplauncher${query}`, {
-      method: 'POST',
-      headers
+  async triggerRecompLauncherSync({ force = false, username = '' } = {}) {
+    return await this.requestJson(`/api/sync/recomplauncher${this.buildSyncQuery({ force, username })}`, {
+      method: 'POST'
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.message || `RecompLauncher sync failed (HTTP ${res.status})`);
-    }
-    return data;
   }
 
-  /**
-   * Trigger non-blocking CloudRedirect RustFS S3 sync
-   */
-  async syncCloudRedirect({ force = false, password = '' } = {}) {
-    const headers = { 'Accept': 'application/json' };
-    if (force && password) {
-      headers['X-Admin-Password'] = password;
-    }
-    const query = force ? '?force=true' : '';
-    const res = await fetch(`${this.baseUrl}/api/sync/cloudredirect${query}`, {
-      method: 'POST',
-      headers
+  async syncCloudRedirect({ force = false, username = '' } = {}) {
+    return await this.requestJson(`/api/sync/cloudredirect${this.buildSyncQuery({ force, username })}`, {
+      method: 'POST'
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.message || `CloudRedirect sync failed (HTTP ${res.status})`);
-    }
-    return data;
   }
 
-  /**
-   * Backwards-compatible alias
-   */
   async syncRecompLauncher(opts = {}) {
     return this.triggerRecompLauncherSync(opts);
   }
+
+  // Server Admin endpoints
+  async getAdminSettings() {
+    return await this.requestJson('/api/admin/settings');
+  }
+
+  async updateAdminSettings(payload) {
+    return await this.requestJson('/api/admin/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+  }
+
+  async listAdminUsers() {
+    return await this.requestJson('/api/admin/users');
+  }
+
+  async createAdminUser(payload) {
+    return await this.requestJson('/api/admin/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+  }
+
+  async updateAdminUser(id, payload) {
+    return await this.requestJson(`/api/admin/users/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+  }
+
+  async deleteAdminUser(id) {
+    return await this.requestJson(`/api/admin/users/${encodeURIComponent(id)}`, {
+      method: 'DELETE'
+    });
+  }
+
+  async listInvites() {
+    return await this.requestJson('/api/admin/invites');
+  }
+
+  async createInvite(payload) {
+    return await this.requestJson('/api/admin/invites', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+  }
+
+  async deleteInvite(id) {
+    return await this.requestJson(`/api/admin/invites/${encodeURIComponent(id)}`, {
+      method: 'DELETE'
+    });
+  }
 }
 
-/**
- * Format minutes into "XXh YYm"
- */
 export function formatPlaytime(minutes) {
   if (!minutes || minutes <= 0) return '0h 0m';
   const h = Math.floor(minutes / 60);
@@ -216,9 +255,6 @@ export function formatPlaytime(minutes) {
   return `${h}h ${m}m`;
 }
 
-/**
- * Calculate dynamic OVR tier description
- */
 export function getOvrTier(score) {
   if (score >= 95) return 'S-TIER • ELITE';
   if (score >= 85) return 'A-TIER • MASTER';
@@ -227,17 +263,11 @@ export function getOvrTier(score) {
   return 'D-TIER • ROOKIE';
 }
 
-/**
- * Clean platform tag suffixes from game title (e.g. "Warframe (Steam)" -> "Warframe")
- */
 export function cleanGameTitle(name = '') {
   if (!name) return '';
   return name.replace(/\s*\((?:Steam|Steam Version|LuaTools)\)/gi, '').trim();
 }
 
-/**
- * Normalize platform name for consistent display and filtering
- */
 export function normalizePlatform(platform = '', source = '') {
   const p = (platform || '').toLowerCase();
   const s = (source || '').toLowerCase();
@@ -258,9 +288,6 @@ export function normalizePlatform(platform = '', source = '') {
   return platform || 'Steam';
 }
 
-/**
- * Allow only safe http:// or https:// URLs (blocks javascript:, data:, vbscript:).
- */
 export function sanitizeHttpUrl(raw = '') {
   if (!raw || typeof raw !== 'string') return '';
   const trimmed = raw.trim();
@@ -273,12 +300,9 @@ export function sanitizeHttpUrl(raw = '') {
   return '';
 }
 
-/**
- * Generate fallback SVG data URL banner for games without store headers
- */
 export function generateFallbackBanner(title = 'Game', platform = 'PC') {
   const safeTitle = (title || 'Game').replace(/[<>&"']/g, '');
-  const safePlatform = (platform || 'PC').replace(/[<>&"']/g, '');
+  const safePlat = (platform || 'PC').replace(/[<>&"']/g, '');
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="460" height="215" viewBox="0 0 460 215">
     <defs>
       <linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -292,8 +316,8 @@ export function generateFallbackBanner(title = 'Game', platform = 'PC') {
     <rect width="100%" height="100%" fill="url(#g)"/>
     <rect width="100%" height="100%" fill="url(#grid)"/>
     <rect x="2" y="2" width="456" height="211" fill="none" stroke="rgba(0, 240, 255, 0.2)" stroke-width="1.5" rx="6"/>
-    <text x="24" y="115" font-family="-apple-system, sans-serif" font-weight="900" font-size="22" fill="#f0f6fc">${safeTitle}</text>
-    <text x="24" y="145" font-family="-apple-system, sans-serif" font-weight="700" font-size="12" fill="#00f0ff" letter-spacing="1.5">${safePlatform.toUpperCase()}</text>
+    <text x="24" y="115" font-family="-apple-system, sans-serif" font-weight="900" font-size="22" fill="#f0f6fc">${safeTitle.slice(0, 32)}</text>
+    <text x="24" y="145" font-family="-apple-system, sans-serif" font-weight="700" font-size="12" fill="#00f0ff" letter-spacing="1.5">${safePlat.toUpperCase()}</text>
   </svg>`;
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }

@@ -1,12 +1,19 @@
 //! Security helpers: constant-time secret comparison, URL/input validation,
 //! secret scrubbing, image magic-byte checks, and failed-auth rate limiting.
 
+use argon2::{
+    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    Argon2,
+};
 use axum::http::HeaderMap;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+pub const SESSION_COOKIE_NAME: &str = "trophyvault_session";
+pub const SESSION_TTL_SECS: u64 = 60 * 60 * 24 * 30; // 30 days
 
 const MAX_RATE_LIMIT_KEYS: usize = 1024;
 const AUTH_WINDOW: Duration = Duration::from_secs(300); // 5 minutes
@@ -108,10 +115,14 @@ pub fn validate_http_url(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-/// Validates an S3 endpoint URL (allows RFC 1918 LAN IPs like `http://192.168.0.100:9000`
-/// and loopback for local tests, while blocking cloud metadata IPs, link-local ranges,
-/// unspecified addresses, embedded credentials, query strings, and fragments).
-pub fn validate_s3_endpoint(raw: &str) -> Result<String, String> {
+/// Validates an S3 endpoint URL with an explicit policy for private/LAN endpoints.
+/// When `allow_private_lan` is `true`, RFC 1918 LAN IPs (such as `http://192.168.0.100:9000`)
+/// and loopback are permitted, while cloud metadata IPs, link-local ranges, unspecified
+/// addresses, embedded credentials, query strings, and fragments are always blocked.
+pub fn validate_s3_endpoint_with_policy(
+    raw: &str,
+    allow_private_lan: bool,
+) -> Result<String, String> {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty() {
         return Err("S3 endpoint must not be empty".to_string());
@@ -143,8 +154,19 @@ pub fn validate_s3_endpoint(raw: &str) -> Result<String, String> {
         return Err("S3 endpoint host is not allowed".to_string());
     }
 
+    if !allow_private_lan
+        && (host_lower == "localhost"
+            || host_lower.ends_with(".localhost")
+            || host_lower.ends_with(".local")
+            || host_lower.ends_with(".internal"))
+    {
+        return Err(
+            "Private or local S3 endpoints are restricted to server administrators".to_string(),
+        );
+    }
+
     if let Ok(ip) = host_lower.parse::<IpAddr>() {
-        let blocked = match ip {
+        let always_blocked = match ip {
             IpAddr::V4(v4) => v4.is_link_local() || v4.is_unspecified() || v4.is_multicast(),
             IpAddr::V6(v6) => {
                 let seg0 = v6.segments()[0];
@@ -152,12 +174,168 @@ pub fn validate_s3_endpoint(raw: &str) -> Result<String, String> {
                 is_link_local || v6.is_unspecified() || v6.is_multicast()
             }
         };
-        if blocked {
+        if always_blocked {
             return Err("S3 endpoint IP address range is not allowed".to_string());
+        }
+        if !allow_private_lan {
+            let is_lan_or_loopback = match ip {
+                IpAddr::V4(v4) => v4.is_private() || v4.is_loopback(),
+                IpAddr::V6(v6) => {
+                    let seg0 = v6.segments()[0];
+                    let is_unique_local = (seg0 & 0xfe00) == 0xfc00;
+                    v6.is_loopback() || is_unique_local
+                }
+            };
+            if is_lan_or_loopback {
+                return Err(
+                    "Private/LAN S3 endpoints are restricted to server administrators".to_string(),
+                );
+            }
         }
     }
 
     Ok(trimmed.to_string())
+}
+
+/// Validates an S3 endpoint URL allowing RFC 1918 LAN IPs (admin/default helper).
+pub fn validate_s3_endpoint(raw: &str) -> Result<String, String> {
+    validate_s3_endpoint_with_policy(raw, true)
+}
+
+/// Validates an account username (3..=32 ASCII alphanumeric, `-`, `_`; excludes reserved URL prefixes).
+pub fn validate_username(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 3 || trimmed.len() > 32 {
+        return Err("Username must be between 3 and 32 characters".to_string());
+    }
+    let Some(first) = trimmed.chars().next() else {
+        return Err("Username must not be empty".to_string());
+    };
+    if !first.is_ascii_alphanumeric() {
+        return Err("Username must start with a letter or digit".to_string());
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("Username may only contain letters, digits, '-' and '_'".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const RESERVED: &[&str] = &[
+        "api", "u", "assets", "css", "js", "auth", "admin", "setup", "health", "static", "login",
+        "register", "logout", "me",
+    ];
+    if RESERVED.contains(&lower.as_str()) {
+        return Err("Username is reserved".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Validates a user password meets minimum length and entropy boundaries.
+pub fn validate_password_policy(raw: &str) -> Result<(), String> {
+    if raw.len() < 8 {
+        return Err("Password must be at least 8 characters long".to_string());
+    }
+    if raw.len() > 128 {
+        return Err("Password must be 128 characters or fewer".to_string());
+    }
+    if raw.trim().is_empty() {
+        return Err("Password cannot be whitespace only".to_string());
+    }
+    Ok(())
+}
+
+/// Hashes a password using Argon2id with a 128-bit OS CSPRNG salt.
+pub fn hash_password(password: &str) -> Result<String, String> {
+    let mut salt_bytes = [0u8; 16];
+    getrandom::fill(&mut salt_bytes).map_err(|e| format!("CSPRNG error: {}", e))?;
+    let salt =
+        SaltString::encode_b64(&salt_bytes).map_err(|e| format!("Salt encode error: {}", e))?;
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .map_err(|e| format!("Password hashing failed: {}", e))
+}
+
+/// Verifies a plaintext password against a stored Argon2id PHC string.
+pub fn verify_password(password: &str, phc_hash: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(phc_hash) else {
+        return false;
+    };
+    Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok()
+}
+
+/// Generates a lowercase hex-encoded CSPRNG token of `num_bytes` bytes.
+pub fn generate_opaque_token(num_bytes: usize) -> Result<String, String> {
+    let mut buf = vec![0u8; num_bytes];
+    getrandom::fill(&mut buf).map_err(|e| format!("CSPRNG error: {}", e))?;
+    let mut out = String::with_capacity(num_bytes * 2);
+    for b in buf {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{:02x}", b);
+    }
+    Ok(out)
+}
+
+/// Computes the lowercase hex SHA-256 digest of a token/key for safe DB storage/lookup.
+pub fn hash_token_sha256(token: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(token.as_bytes());
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{:02x}", b);
+    }
+    out
+}
+
+/// Extracts a named cookie value from request `Cookie` headers.
+pub fn extract_cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
+    for hdr in headers.get_all(axum::http::header::COOKIE) {
+        let Ok(raw) = hdr.to_str() else { continue };
+        for pair in raw.split(';') {
+            let trimmed = pair.trim();
+            if let Some((k, v)) = trimmed.split_once('=') {
+                if k.trim() == name {
+                    let val = v.trim();
+                    if !val.is_empty() {
+                        return Some(val.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Returns `true` when the request arrived over HTTPS (directly or via reverse proxy).
+pub fn is_https_request(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.eq_ignore_ascii_case("https"))
+        .unwrap_or(false)
+}
+
+/// Builds a `Set-Cookie` header value for the TrophyVault session cookie.
+pub fn build_session_cookie_header(token: &str, max_age_secs: u64, secure: bool) -> String {
+    let secure_attr = if secure { "; Secure" } else { "" };
+    format!(
+        "{}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{}",
+        SESSION_COOKIE_NAME, token, max_age_secs, secure_attr
+    )
+}
+
+/// Builds a `Set-Cookie` header value that clears the session cookie immediately.
+pub fn build_clear_session_cookie_header(secure: bool) -> String {
+    let secure_attr = if secure { "; Secure" } else { "" };
+    format!(
+        "{}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{}",
+        SESSION_COOKIE_NAME, secure_attr
+    )
 }
 
 /// Validates an S3 bucket name to prevent path traversal or injection in S3 request paths.
@@ -395,5 +573,43 @@ mod tests {
         assert!(limiter.check_blocked("5.6.7.8").is_none());
         limiter.record_success("1.2.3.4");
         assert!(limiter.check_blocked("1.2.3.4").is_none());
+    }
+
+    #[test]
+    fn test_argon2_password_hashing_and_verification() {
+        let hash = hash_password("correct-horse-battery").expect("hashing works");
+        assert!(hash.starts_with("$argon2id$"));
+        assert!(verify_password("correct-horse-battery", &hash));
+        assert!(!verify_password("wrong-password", &hash));
+    }
+
+    #[test]
+    fn test_validate_username_and_lan_s3_policy() {
+        assert!(validate_username("MohandL3G").is_ok());
+        assert!(validate_username("player_1").is_ok());
+        assert!(validate_username("ab").is_err());
+        assert!(validate_username("api").is_err());
+        assert!(validate_username("_leading").is_err());
+
+        assert!(validate_s3_endpoint_with_policy("http://192.168.0.100:9000", true).is_ok());
+        assert!(validate_s3_endpoint_with_policy("http://192.168.0.100:9000", false).is_err());
+        assert!(validate_s3_endpoint_with_policy("http://127.0.0.1:9000", false).is_err());
+        assert!(validate_s3_endpoint_with_policy("https://s3.example.com", false).is_ok());
+    }
+
+    #[test]
+    fn test_cookie_extraction_and_token_hash() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::COOKIE,
+            "other=1; trophyvault_session=abc123def; theme=dark"
+                .parse()
+                .unwrap(),
+        );
+        assert_eq!(
+            extract_cookie_value(&headers, SESSION_COOKIE_NAME).as_deref(),
+            Some("abc123def")
+        );
+        assert_eq!(hash_token_sha256("abc").len(), 64);
     }
 }

@@ -1,42 +1,53 @@
 /**
  * TrophyVault Web Showcase - Main Application Entrypoint
- * High-performance vanilla ES module dashboard for TrophyVault.
+ * Multi-user minimal dashboard, first-time setup wizard, and settings control center.
  */
 
-import { TrophyVaultApi, formatPlaytime, getOvrTier, normalizePlatform, generateFallbackBanner, cleanGameTitle, sanitizeHttpUrl } from './api.js';
+import {
+  TrophyVaultApi,
+  formatPlaytime,
+  getOvrTier,
+  normalizePlatform,
+  generateFallbackBanner,
+  cleanGameTitle,
+  sanitizeHttpUrl
+} from './api.js';
 
 const PREFS_STORAGE_KEY = 'trophyvault_web_settings';
 
-/**
- * Format trophy unlock timestamp to localized human-readable date
- * @param {number|string|null} ts
- * @returns {string|null}
- */
 function formatTrophyUnlockTime(ts) {
   if (!ts) return null;
   let dateObj = null;
   if (typeof ts === 'number') {
     if (ts <= 0) return null;
-    const ms = ts > 1e11 ? ts : ts * 1000;
-    dateObj = new Date(ms);
+    dateObj = new Date(ts > 1e11 ? ts : ts * 1000);
   } else if (typeof ts === 'string') {
     const trimmed = ts.trim();
     if (!trimmed) return null;
     const num = Number(trimmed);
     if (!isNaN(num)) {
       if (num <= 0) return null;
-      const ms = num > 1e11 ? num : num * 1000;
-      dateObj = new Date(ms);
+      dateObj = new Date(num > 1e11 ? num : num * 1000);
     } else {
       dateObj = new Date(trimmed);
     }
   }
   if (!dateObj || isNaN(dateObj.getTime())) return null;
-  return dateObj.toLocaleDateString(undefined, {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric'
-  });
+  return dateObj.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+}
+
+function parseViewedUsernameFromLocation() {
+  const pathMatch = window.location.pathname.match(/^\/u\/([^/]+)\/?$/i);
+  if (pathMatch && pathMatch[1]) {
+    try {
+      return decodeURIComponent(pathMatch[1]);
+    } catch (_) {
+      return pathMatch[1];
+    }
+  }
+  const params = new URLSearchParams(window.location.search);
+  const q = params.get('user');
+  return q ? q.trim() : '';
 }
 
 class TrophyVaultApp {
@@ -45,25 +56,32 @@ class TrophyVaultApp {
     this.games = [];
     this.stats = null;
     this.filteredGames = [];
-    
-    // UI State with persisted defaults
+    this.publicUsers = [];
+
+    // Multi-user Auth & Viewing State
+    this.setupRequired = false;
+    this.registrationMode = 'closed';
+    this.defaultUsername = '';
+    this.authUser = null;
+    this.viewedUsername = parseViewedUsernameFromLocation();
+
+    // UI Filters & View State
     this.selectedPlatform = 'all';
-    this.perfectOnly = false; // 100% only filter
+    this.perfectOnly = false;
     this.searchQuery = '';
     this.currentSort = 'playtime_desc';
-    this.currentView = 'grid'; // 'grid' | 'table'
+    this.currentView = 'grid';
     this.selectedModalGame = null;
-    this.trophyFilter = 'all'; // 'all' | 'unlocked' | 'locked'
-
-    // Avatar state
+    this.trophyFilter = 'all';
     this.avatarBlobReady = false;
+    this.activeSettingsTab = 'about';
 
-    // Share & Embed State
+    // Share & Embed
     this.embedTheme = 'blue';
-    this.embedFormat = 'passport'; // 'passport' | 'badge' | 'single'
+    this.embedFormat = 'passport';
     this.embedAppid = '';
 
-    // Real-time sync & auto-refresh
+    // Real-time Sync & SSE
     this.eventSource = null;
     this.autoRefreshInterval = null;
     this.syncPollTimer = null;
@@ -72,20 +90,30 @@ class TrophyVaultApp {
     this.cloudRedirectSyncActive = false;
     this.settingsCache = null;
 
-    // Cache DOM Elements
     this.dom = {
+      setupView: document.getElementById('setupView'),
+      setupForm: document.getElementById('setupForm'),
+      setupUsername: document.getElementById('setupUsername'),
+      setupDisplayName: document.getElementById('setupDisplayName'),
+      setupPassword: document.getElementById('setupPassword'),
+      setupPasswordConfirm: document.getElementById('setupPasswordConfirm'),
+      setupSubmitBtn: document.getElementById('setupSubmitBtn'),
+      mainAppView: document.getElementById('mainAppView'),
+
+      brandHomeBtn: document.getElementById('brandHomeBtn'),
       personaChip: document.getElementById('personaChip'),
       personaAvatarImg: document.getElementById('personaAvatarImg'),
       personaInitial: document.getElementById('personaInitial'),
       personaLabel: document.getElementById('personaLabel'),
       personaName: document.getElementById('personaName'),
-      syncSteamBtn: document.getElementById('syncSteamBtn'),
-      syncSteamBtnText: document.getElementById('syncSteamBtnText'),
-      refreshBtn: document.getElementById('refreshBtn'),
+      userSwitcherSelect: document.getElementById('userSwitcherSelect'),
+      myVaultBtn: document.getElementById('myVaultBtn'),
+      openAuthModalBtn: document.getElementById('openAuthModalBtn'),
+      authBtnLabel: document.getElementById('authBtnLabel'),
       openSettingsModalBtn: document.getElementById('openSettingsModalBtn'),
       openShareModalBtn: document.getElementById('openShareModalBtn'),
 
-      // Hero Stats & Profile Links
+      // Hero Stats & Links
       ovrScoreVal: document.getElementById('ovrScoreVal'),
       ovrTierVal: document.getElementById('ovrTierVal'),
       statTotalGames: document.getElementById('statTotalGames'),
@@ -96,7 +124,7 @@ class TrophyVaultApp {
       profileLinkSteam: document.getElementById('profileLinkSteam'),
       profileLinkRecomp: document.getElementById('profileLinkRecomp'),
 
-      // Library Controls & Filters
+      // Library
       libraryCountBadge: document.getElementById('libraryCountBadge'),
       searchInput: document.getElementById('searchInput'),
       searchClearBtn: document.getElementById('searchClearBtn'),
@@ -109,16 +137,43 @@ class TrophyVaultApp {
       gamesTableContainer: document.getElementById('gamesTableContainer'),
       gamesTableBody: document.getElementById('gamesTableBody'),
       emptyState: document.getElementById('emptyState'),
-      emptySyncSteamBtn: document.getElementById('emptySyncSteamBtn'),
-      emptyRetryBtn: document.getElementById('emptyRetryBtn'),
+      emptyOpenSettingsBtn: document.getElementById('emptyOpenSettingsBtn'),
       appVersionBadge: document.getElementById('appVersionBadge'),
 
-      // Settings Modal (includes Profile & Avatar)
+      // Auth Modal
+      authModal: document.getElementById('authModal'),
+      authModalCloseBtn: document.getElementById('authModalCloseBtn'),
+      authModalTitle: document.getElementById('authModalTitle'),
+      authTabLogin: document.getElementById('authTabLogin'),
+      authTabRegister: document.getElementById('authTabRegister'),
+      loginForm: document.getElementById('loginForm'),
+      loginUsername: document.getElementById('loginUsername'),
+      loginPassword: document.getElementById('loginPassword'),
+      loginSubmitBtn: document.getElementById('loginSubmitBtn'),
+      registerForm: document.getElementById('registerForm'),
+      registerUsername: document.getElementById('registerUsername'),
+      registerDisplayName: document.getElementById('registerDisplayName'),
+      registerInviteGroup: document.getElementById('registerInviteGroup'),
+      registerInviteCode: document.getElementById('registerInviteCode'),
+      registerPassword: document.getElementById('registerPassword'),
+      registerSubmitBtn: document.getElementById('registerSubmitBtn'),
+
+      // Settings Tabs & Panels
       settingsModal: document.getElementById('settingsModal'),
       settingsModalCloseBtn: document.getElementById('settingsModalCloseBtn'),
-      settingsCancelBtn: document.getElementById('settingsCancelBtn'),
-      settingsSaveBtn: document.getElementById('settingsSaveBtn'),
-      settingsForceSyncBtn: document.getElementById('settingsForceSyncBtn'),
+      tabBtnProfile: document.getElementById('tabBtnProfile'),
+      tabBtnSync: document.getElementById('tabBtnSync'),
+      tabBtnAccount: document.getElementById('tabBtnAccount'),
+      tabBtnAdmin: document.getElementById('tabBtnAdmin'),
+      tabBtnAbout: document.getElementById('tabBtnAbout'),
+      tabPanelProfile: document.getElementById('tabPanelProfile'),
+      tabPanelSync: document.getElementById('tabPanelSync'),
+      tabPanelAccount: document.getElementById('tabPanelAccount'),
+      tabPanelAdmin: document.getElementById('tabPanelAdmin'),
+      tabPanelAbout: document.getElementById('tabPanelAbout'),
+
+      // Profile Settings
+      saveProfileBtn: document.getElementById('saveProfileBtn'),
       settingsUsername: document.getElementById('settingsUsername'),
       settingsSlogan: document.getElementById('settingsSlogan'),
       settingsSteamProfileUrl: document.getElementById('settingsSteamProfileUrl'),
@@ -130,6 +185,11 @@ class TrophyVaultApp {
       avatarChooseFileBtn: document.getElementById('avatarChooseFileBtn'),
       avatarDeleteBtn: document.getElementById('avatarDeleteBtn'),
       avatarSaveBtn: document.getElementById('avatarSaveBtn'),
+
+      // Sync Settings
+      settingsRefreshBtn: document.getElementById('settingsRefreshBtn'),
+      settingsSaveBtn: document.getElementById('settingsSaveBtn'),
+      settingsForceSyncBtn: document.getElementById('settingsForceSyncBtn'),
       steamKeyStatusPill: document.getElementById('steamKeyStatusPill'),
       rlStatusPill: document.getElementById('rlStatusPill'),
       crStatusPill: document.getElementById('crStatusPill'),
@@ -147,9 +207,42 @@ class TrophyVaultApp {
       settingsCrSecretKey: document.getElementById('settingsCrSecretKey'),
       crSyncMetaText: document.getElementById('crSyncMetaText'),
       settingsForceSyncCrBtn: document.getElementById('settingsForceSyncCrBtn'),
-      settingsAdminPassword: document.getElementById('settingsAdminPassword'),
 
-      // Game Modal
+      // Account Security
+      accountIdentitySub: document.getElementById('accountIdentitySub'),
+      logoutBtn: document.getElementById('logoutBtn'),
+      accountCurrentPassword: document.getElementById('accountCurrentPassword'),
+      accountNewPassword: document.getElementById('accountNewPassword'),
+      changePasswordBtn: document.getElementById('changePasswordBtn'),
+      apiKeyStatusPill: document.getElementById('apiKeyStatusPill'),
+      revealedApiKeyBox: document.getElementById('revealedApiKeyBox'),
+      revealedApiKeyInput: document.getElementById('revealedApiKeyInput'),
+      copyRevealedApiKeyBtn: document.getElementById('copyRevealedApiKeyBtn'),
+      rotateApiKeyBtn: document.getElementById('rotateApiKeyBtn'),
+      revokeApiKeyBtn: document.getElementById('revokeApiKeyBtn'),
+      purgeLibraryBtn: document.getElementById('purgeLibraryBtn'),
+
+      // Server Admin
+      adminRegModeSelect: document.getElementById('adminRegModeSelect'),
+      adminDefaultUserSelect: document.getElementById('adminDefaultUserSelect'),
+      adminAllowLanS3Checkbox: document.getElementById('adminAllowLanS3Checkbox'),
+      adminSaveSettingsBtn: document.getElementById('adminSaveSettingsBtn'),
+      adminNewUsername: document.getElementById('adminNewUsername'),
+      adminNewPassword: document.getElementById('adminNewPassword'),
+      adminNewRole: document.getElementById('adminNewRole'),
+      adminCreateUserBtn: document.getElementById('adminCreateUserBtn'),
+      adminUsersList: document.getElementById('adminUsersList'),
+      adminCreateInviteBtn: document.getElementById('adminCreateInviteBtn'),
+      revealedInviteBox: document.getElementById('revealedInviteBox'),
+      revealedInviteInput: document.getElementById('revealedInviteInput'),
+      copyRevealedInviteBtn: document.getElementById('copyRevealedInviteBtn'),
+      adminInvitesList: document.getElementById('adminInvitesList'),
+
+      // About
+      aboutSignInNotice: document.getElementById('aboutSignInNotice'),
+      aboutSignInBtn: document.getElementById('aboutSignInBtn'),
+
+      // Game Detail Modal
       gameModal: document.getElementById('gameModal'),
       gameModalCloseBtn: document.getElementById('gameModalCloseBtn'),
       modalGameBanner: document.getElementById('modalGameBanner'),
@@ -172,80 +265,171 @@ class TrophyVaultApp {
       // Share Modal
       shareModal: document.getElementById('shareModal'),
       shareModalCloseBtn: document.getElementById('shareModalCloseBtn'),
-      previewUrlDisplay: document.getElementById('previewUrlDisplay'),
-      previewSpinner: document.getElementById('previewSpinner'),
-      passportLiveImg: document.getElementById('passportLiveImg'),
       themeChips: document.getElementById('themeChips'),
       embedFormatSelect: document.getElementById('embedFormatSelect'),
       singleGameGroup: document.getElementById('singleGameGroup'),
       singleGameSelect: document.getElementById('singleGameSelect'),
+      passportLiveImg: document.getElementById('passportLiveImg'),
+      previewUrlDisplay: document.getElementById('previewUrlDisplay'),
+      previewSpinner: document.getElementById('previewSpinner'),
       ghMarkdownSnippet: document.getElementById('ghMarkdownSnippet'),
       badgeMarkdownSnippet: document.getElementById('badgeMarkdownSnippet'),
       htmlTagSnippet: document.getElementById('htmlTagSnippet'),
       directUrlSnippet: document.getElementById('directUrlSnippet'),
 
-      // Toast
       toastContainer: document.getElementById('toastContainer'),
-
-      // Scroll To Top
-      scrollToTopBtn: document.getElementById('scrollToTopBtn'),
+      scrollToTopBtn: document.getElementById('scrollToTopBtn')
     };
   }
 
-  /**
-   * Initialize application, restore settings, start sync listeners and load data
-   */
+  activeTargetUsername() {
+    return (this.viewedUsername || this.defaultUsername || '').trim();
+  }
+
+  isViewingDefaultUser() {
+    const active = this.activeTargetUsername().toLowerCase();
+    const def = (this.defaultUsername || '').trim().toLowerCase();
+    return !active || (def && active === def);
+  }
+
   async init() {
     this.loadSavedPreferences();
     this.bindEvents();
+    await this.refreshAuthState();
+    const health = await this.api.getHealth();
+    if (this.dom.appVersionBadge && health?.version) {
+      const rawVer = String(health.version).trim();
+      this.dom.appVersionBadge.textContent = rawVer.startsWith('v') ? rawVer : `v${rawVer}`;
+    }
+
+    if (this.setupRequired) {
+      this.renderViewMode();
+      return;
+    }
+
+    this.renderViewMode();
+    await this.refreshPublicUsers();
     this.initLiveEvents();
     this.initAutoRefresh();
     await this.loadData();
     this.updateShareEmbedConfig();
     this.refreshSettingsStatus();
-    this.triggerSteamAutoSync({ auto: true });
-    this.triggerRecompLauncherAutoSync({ auto: true });
-    this.triggerCloudRedirectAutoSync({ auto: true });
+    this.triggerBackgroundAutoSyncs();
   }
 
-  /**
-   * Load saved filter & view settings from localStorage
-   */
+  async refreshAuthState() {
+    const me = await this.api.getAuthMe();
+    this.setupRequired = Boolean(me?.setup_required);
+    this.registrationMode = me?.registration_mode || 'closed';
+    this.defaultUsername = me?.default_username || '';
+    this.authUser = me?.user || null;
+    this.updateAuthHeaderUi();
+  }
+
+  renderViewMode() {
+    if (this.setupRequired) {
+      if (this.dom.setupView) this.dom.setupView.style.display = 'flex';
+      if (this.dom.mainAppView) this.dom.mainAppView.style.display = 'none';
+    } else {
+      if (this.dom.setupView) this.dom.setupView.style.display = 'none';
+      if (this.dom.mainAppView) this.dom.mainAppView.style.display = 'flex';
+    }
+  }
+
+  updateAuthHeaderUi() {
+    if (this.dom.authBtnLabel) {
+      this.dom.authBtnLabel.textContent = this.authUser
+        ? `@${this.authUser.username}`
+        : 'Sign In';
+    }
+    if (this.dom.myVaultBtn) {
+      const viewingDifferent =
+        this.authUser &&
+        this.viewedUsername &&
+        this.viewedUsername.toLowerCase() !== this.authUser.username.toLowerCase();
+      this.dom.myVaultBtn.style.display = viewingDifferent ? 'inline-flex' : 'none';
+    }
+    const canRegister = this.registrationMode === 'open' || this.registrationMode === 'invite';
+    if (this.dom.authTabRegister) {
+      this.dom.authTabRegister.style.display = canRegister ? 'inline-flex' : 'none';
+    }
+    if (this.dom.registerInviteGroup) {
+      this.dom.registerInviteGroup.style.display = this.registrationMode === 'invite' ? 'flex' : 'none';
+    }
+  }
+
+  async refreshPublicUsers() {
+    this.publicUsers = await this.api.getPublicUsers();
+    const sel = this.dom.userSwitcherSelect;
+    if (!sel) return;
+
+    if (this.publicUsers.length <= 1) {
+      sel.style.display = 'none';
+      return;
+    }
+
+    sel.innerHTML = '';
+    const current = (this.viewedUsername || this.defaultUsername || '').toLowerCase();
+    this.publicUsers.forEach(u => {
+      const opt = document.createElement('option');
+      opt.value = u.username;
+      opt.textContent = `${u.display_name || u.username} (${u.total_games})`;
+      if (u.username.toLowerCase() === current || (!current && u.is_default)) {
+        opt.selected = true;
+      }
+      sel.appendChild(opt);
+    });
+    sel.style.display = 'inline-block';
+  }
+
+  async switchShowcaseUser(username, pushUrl = true) {
+    const clean = (username || '').trim();
+    this.viewedUsername = clean;
+    if (pushUrl) {
+      const nextUrl = clean && clean.toLowerCase() !== this.defaultUsername.toLowerCase()
+        ? `/u/${encodeURIComponent(clean)}`
+        : '/';
+      window.history.pushState({ user: clean }, '', nextUrl);
+    }
+    this.updateAuthHeaderUi();
+    this.initLiveEvents();
+    await this.loadData();
+    this.updateShareEmbedConfig();
+    this.refreshSettingsStatus();
+    this.triggerBackgroundAutoSyncs();
+  }
+
+  triggerBackgroundAutoSyncs() {
+    const user = this.activeTargetUsername();
+    this.api.syncSteam({ force: false, username: user }).catch(() => {});
+    this.api.triggerRecompLauncherSync({ force: false, username: user }).catch(() => {});
+    this.api.syncCloudRedirect({ force: false, username: user }).catch(() => {});
+  }
+
   loadSavedPreferences() {
     try {
       const raw = localStorage.getItem(PREFS_STORAGE_KEY);
       if (!raw) return;
       const prefs = JSON.parse(raw);
       if (typeof prefs.selectedPlatform === 'string') {
-        // Reset removed filter categories if cached in preferences
-        if (prefs.selectedPlatform === 'luatools' || prefs.selectedPlatform === 'non-steam' || prefs.selectedPlatform === 'ports') {
-          this.selectedPlatform = 'all';
-        } else {
-          this.selectedPlatform = prefs.selectedPlatform;
-        }
+        this.selectedPlatform = ['all', 'steam', 'recomp'].includes(prefs.selectedPlatform)
+          ? prefs.selectedPlatform
+          : 'all';
       }
       if (typeof prefs.perfectOnly === 'boolean') this.perfectOnly = prefs.perfectOnly;
       if (typeof prefs.currentSort === 'string') this.currentSort = prefs.currentSort;
       if (typeof prefs.currentView === 'string') this.currentView = prefs.currentView;
 
-      // Apply restored values to DOM controls
-      if (this.dom.platformFilters) {
-        this.dom.platformFilters.querySelectorAll('.hud-filter-btn').forEach(btn => {
-          if (btn.id === 'filter100Btn') return;
-          btn.classList.toggle('active', (btn.dataset.platform || 'all') === this.selectedPlatform);
-        });
-      }
-
+      this.dom.platformFilters?.querySelectorAll('.hud-filter-btn').forEach(btn => {
+        if (btn.id === 'filter100Btn') return;
+        btn.classList.toggle('active', (btn.dataset.platform || 'all') === this.selectedPlatform);
+      });
       if (this.dom.filter100Btn) {
         this.dom.filter100Btn.classList.toggle('active', this.perfectOnly);
         this.dom.filter100Btn.dataset.perfect = String(this.perfectOnly);
         this.dom.filter100Btn.setAttribute('aria-pressed', String(this.perfectOnly));
       }
-
-      if (this.dom.sortSelect) {
-        this.dom.sortSelect.value = this.currentSort;
-      }
-
+      if (this.dom.sortSelect) this.dom.sortSelect.value = this.currentSort;
       if (this.dom.viewGridBtn && this.dom.viewTableBtn) {
         this.dom.viewGridBtn.classList.toggle('active', this.currentView === 'grid');
         this.dom.viewGridBtn.setAttribute('aria-pressed', String(this.currentView === 'grid'));
@@ -257,58 +441,122 @@ class TrophyVaultApp {
     }
   }
 
-  /**
-   * Persist active UI settings to localStorage
-   */
   savePreferences() {
     try {
-      const prefs = {
-        selectedPlatform: this.selectedPlatform,
-        perfectOnly: this.perfectOnly,
-        currentSort: this.currentSort,
-        currentView: this.currentView,
-      };
-      localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
-    } catch (e) {
-      console.warn('[TrophyVault] Error saving preferences:', e);
-    }
+      localStorage.setItem(
+        PREFS_STORAGE_KEY,
+        JSON.stringify({
+          selectedPlatform: this.selectedPlatform,
+          perfectOnly: this.perfectOnly,
+          currentSort: this.currentSort,
+          currentView: this.currentView
+        })
+      );
+    } catch (_) {}
   }
 
-  /**
-   * Bind DOM event handlers
-   */
   bindEvents() {
-    // Sync Steam button
-    this.dom.syncSteamBtn?.addEventListener('click', () => {
-      const cachedPass = sessionStorage.getItem('trophyvault_admin_pass') || '';
-      this.triggerSteamAutoSync({ auto: false, force: Boolean(cachedPass), password: cachedPass });
+    // First-Time Setup Submit
+    this.dom.setupForm?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      this.submitFirstTimeSetup();
     });
 
-    // Refresh button
-    this.dom.refreshBtn?.addEventListener('click', () => {
-      this.loadData();
+    // Browser Back/Forward for /u/<username>
+    window.addEventListener('popstate', () => {
+      const next = parseViewedUsernameFromLocation();
+      if (next !== this.viewedUsername) {
+        this.switchShowcaseUser(next, false);
+      }
     });
 
-    // Empty state actions
-    this.dom.emptySyncSteamBtn?.addEventListener('click', () => {
-      const cachedPass = sessionStorage.getItem('trophyvault_admin_pass') || '';
-      this.triggerSteamAutoSync({ auto: false, force: Boolean(cachedPass), password: cachedPass });
+    // Brand Home button
+    this.dom.brandHomeBtn?.addEventListener('click', () => {
+      if (this.viewedUsername) this.switchShowcaseUser('');
+    });
+    this.dom.brandHomeBtn?.addEventListener('keydown', (e) => {
+      if ((e.key === 'Enter' || e.key === ' ') && this.viewedUsername) {
+        e.preventDefault();
+        this.switchShowcaseUser('');
+      }
     });
 
-    this.dom.emptyRetryBtn?.addEventListener('click', () => {
-      this.loadData();
+    // Switcher & My Vault
+    this.dom.userSwitcherSelect?.addEventListener('change', (e) => {
+      this.switchShowcaseUser(e.target.value);
+    });
+    this.dom.myVaultBtn?.addEventListener('click', () => {
+      if (this.authUser) this.switchShowcaseUser(this.authUser.username);
     });
 
-    // Settings Modal triggers
+    // Auth button: opens Sign In modal if signed out, or Account settings tab if signed in
+    this.dom.openAuthModalBtn?.addEventListener('click', () => {
+      if (this.authUser) {
+        this.openSettingsModal('account');
+      } else {
+        this.openAuthModal('login');
+      }
+    });
+    this.dom.authModalCloseBtn?.addEventListener('click', () => this.closeModal(this.dom.authModal));
+    this.dom.authTabLogin?.addEventListener('click', () => this.switchAuthTab('login'));
+    this.dom.authTabRegister?.addEventListener('click', () => this.switchAuthTab('register'));
+    this.dom.loginForm?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      this.submitLogin();
+    });
+    this.dom.registerForm?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      this.submitRegister();
+    });
+
+    // Empty State quick button
+    this.dom.emptyOpenSettingsBtn?.addEventListener('click', () => this.openSettingsModal());
+
+    // Settings Modal triggers & tabs
     this.dom.openSettingsModalBtn?.addEventListener('click', () => this.openSettingsModal());
     this.dom.settingsModalCloseBtn?.addEventListener('click', () => this.closeModal(this.dom.settingsModal));
-    this.dom.settingsCancelBtn?.addEventListener('click', () => this.closeModal(this.dom.settingsModal));
-    this.dom.settingsSaveBtn?.addEventListener('click', () => this.saveSettings());
-    this.dom.settingsForceSyncBtn?.addEventListener('click', () => this.forceSyncFromSettingsModal());
-    this.dom.settingsForceSyncRlBtn?.addEventListener('click', () => this.forceSyncRecompLauncherFromSettingsModal());
-    this.dom.settingsForceSyncCrBtn?.addEventListener('click', () => this.forceSyncCloudRedirectFromSettingsModal());
+    this.dom.tabBtnProfile?.addEventListener('click', () => this.switchSettingsTab('profile'));
+    this.dom.tabBtnSync?.addEventListener('click', () => this.switchSettingsTab('sync'));
+    this.dom.tabBtnAccount?.addEventListener('click', () => this.switchSettingsTab('account'));
+    this.dom.tabBtnAdmin?.addEventListener('click', () => this.switchSettingsTab('admin'));
+    this.dom.tabBtnAbout?.addEventListener('click', () => this.switchSettingsTab('about'));
+    this.dom.aboutSignInBtn?.addEventListener('click', () => {
+      this.closeModal(this.dom.settingsModal);
+      this.openAuthModal('login');
+    });
 
-    // Real-time search
+    // Profile & Integrations Save / Refresh / Sync
+    this.dom.saveProfileBtn?.addEventListener('click', () => this.saveSettings({ section: 'profile' }));
+    this.dom.settingsSaveBtn?.addEventListener('click', () => this.saveSettings({ section: 'sync' }));
+    this.dom.settingsRefreshBtn?.addEventListener('click', async () => {
+      await this.loadData();
+      this.showToast('Library refreshed', 'Reloaded cached showcase data.');
+    });
+    this.dom.settingsForceSyncBtn?.addEventListener('click', () => this.forceSyncFromSettingsModal('steam'));
+    this.dom.settingsForceSyncRlBtn?.addEventListener('click', () => this.forceSyncFromSettingsModal('recomplauncher'));
+    this.dom.settingsForceSyncCrBtn?.addEventListener('click', () => this.forceSyncFromSettingsModal('cloudredirect'));
+
+    // Account Security & Admin actions
+    this.dom.logoutBtn?.addEventListener('click', () => this.submitLogout());
+    this.dom.changePasswordBtn?.addEventListener('click', () => this.submitChangePassword());
+    this.dom.rotateApiKeyBtn?.addEventListener('click', () => this.managePersonalApiKey('rotate'));
+    this.dom.revokeApiKeyBtn?.addEventListener('click', () => this.managePersonalApiKey('revoke'));
+    this.dom.copyRevealedApiKeyBtn?.addEventListener('click', () => {
+      if (this.dom.revealedApiKeyInput?.value) {
+        this.copyTextToClipboard(this.dom.revealedApiKeyInput.value, 'Copied API Key!');
+      }
+    });
+    this.dom.purgeLibraryBtn?.addEventListener('click', () => this.submitPurgeLibrary());
+    this.dom.adminSaveSettingsBtn?.addEventListener('click', () => this.submitAdminSaveSettings());
+    this.dom.adminCreateUserBtn?.addEventListener('click', () => this.submitAdminCreateUser());
+    this.dom.adminCreateInviteBtn?.addEventListener('click', () => this.submitAdminCreateInvite());
+    this.dom.copyRevealedInviteBtn?.addEventListener('click', () => {
+      if (this.dom.revealedInviteInput?.value) {
+        this.copyTextToClipboard(this.dom.revealedInviteInput.value, 'Copied Invite Code!');
+      }
+    });
+
+    // Search / Filter / Sort / View
     this.dom.searchInput?.addEventListener('input', (e) => {
       this.searchQuery = e.target.value.trim().toLowerCase();
       if (this.dom.searchClearBtn) {
@@ -316,7 +564,6 @@ class TrophyVaultApp {
       }
       this.applyFilterAndSort();
     });
-
     this.dom.searchClearBtn?.addEventListener('click', () => {
       this.dom.searchInput.value = '';
       this.searchQuery = '';
@@ -324,8 +571,6 @@ class TrophyVaultApp {
       this.applyFilterAndSort();
       this.dom.searchInput.focus();
     });
-
-    // Platform filter buttons
     this.dom.platformFilters?.addEventListener('click', (e) => {
       const btn = e.target.closest('.hud-filter-btn');
       if (!btn || btn.id === 'filter100Btn') return;
@@ -337,8 +582,6 @@ class TrophyVaultApp {
       this.savePreferences();
       this.applyFilterAndSort();
     });
-
-    // 100% Only Filter Toggle Button
     this.dom.filter100Btn?.addEventListener('click', () => {
       this.perfectOnly = !this.perfectOnly;
       this.dom.filter100Btn.classList.toggle('active', this.perfectOnly);
@@ -347,31 +590,20 @@ class TrophyVaultApp {
       this.savePreferences();
       this.applyFilterAndSort();
     });
-
-    // Sort selector
     this.dom.sortSelect?.addEventListener('change', (e) => {
       this.currentSort = e.target.value;
       this.savePreferences();
       this.applyFilterAndSort();
     });
-
-    // View mode toggle
     this.dom.viewGridBtn?.addEventListener('click', () => this.setViewMode('grid'));
     this.dom.viewTableBtn?.addEventListener('click', () => this.setViewMode('table'));
 
-    // Avatar File chooser and drag & drop (embedded in Settings Modal)
-    this.dom.avatarChooseFileBtn?.addEventListener('click', () => {
-      this.dom.avatarFileInput?.click();
-    });
-    this.dom.avatarDropZone?.addEventListener('click', (e) => {
-      if (e.target.tagName !== 'BUTTON') {
-        this.dom.avatarFileInput?.click();
-      }
-    });
+    // Avatar Upload Controls inside Profile Tab
+    this.dom.avatarChooseFileBtn?.addEventListener('click', () => this.dom.avatarFileInput?.click());
+    this.dom.avatarDropZone?.addEventListener('click', () => this.dom.avatarFileInput?.click());
     this.dom.avatarFileInput?.addEventListener('change', (e) => {
-      if (e.target.files && e.target.files[0]) {
-        this.handleAvatarFile(e.target.files[0]);
-      }
+      const file = e.target.files?.[0];
+      if (file) this.handleAvatarFile(file);
     });
     this.dom.avatarDropZone?.addEventListener('dragover', (e) => {
       e.preventDefault();
@@ -383,44 +615,14 @@ class TrophyVaultApp {
     this.dom.avatarDropZone?.addEventListener('drop', (e) => {
       e.preventDefault();
       this.dom.avatarDropZone.classList.remove('dragover');
-      if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-        this.handleAvatarFile(e.dataTransfer.files[0]);
-      }
+      const file = e.dataTransfer?.files?.[0];
+      if (file) this.handleAvatarFile(file);
     });
-
-    // Save avatar
     this.dom.avatarSaveBtn?.addEventListener('click', () => this.saveAvatar());
-
-    // Remove avatar
     this.dom.avatarDeleteBtn?.addEventListener('click', () => this.deleteAvatar());
 
-    // Modals: Open Share & Embed
-    this.dom.openShareModalBtn?.addEventListener('click', () => {
-      this.openModal(this.dom.shareModal);
-      this.updateShareEmbedConfig();
-    });
-
-    // Modals: Close handlers
+    // Game Modal
     this.dom.gameModalCloseBtn?.addEventListener('click', () => this.closeModal(this.dom.gameModal));
-    this.dom.shareModalCloseBtn?.addEventListener('click', () => this.closeModal(this.dom.shareModal));
-
-    // Close modal on backdrop click
-    [this.dom.gameModal, this.dom.shareModal, this.dom.settingsModal].forEach(modal => {
-      modal?.addEventListener('click', (e) => {
-        if (e.target === modal) this.closeModal(modal);
-      });
-    });
-
-    // Close modal on Escape key
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') {
-        if (this.dom.gameModal && this.dom.gameModal.style.display !== 'none') this.closeModal(this.dom.gameModal);
-        if (this.dom.shareModal && this.dom.shareModal.style.display !== 'none') this.closeModal(this.dom.shareModal);
-        if (this.dom.settingsModal && this.dom.settingsModal.style.display !== 'none') this.closeModal(this.dom.settingsModal);
-      }
-    });
-
-    // Trophy filter pills in Game Detail Modal
     this.dom.modalTrophyFilterPills?.addEventListener('click', (e) => {
       const pill = e.target.closest('.pill');
       if (!pill) return;
@@ -430,17 +632,21 @@ class TrophyVaultApp {
       this.renderModalTrophies();
     });
 
-    // Share Modal: Theme Chips
+    // Share Modal
+    this.dom.openShareModalBtn?.addEventListener('click', () => {
+      this.populateSingleGameDropdown();
+      this.updateShareEmbedConfig();
+      this.openModal(this.dom.shareModal);
+    });
+    this.dom.shareModalCloseBtn?.addEventListener('click', () => this.closeModal(this.dom.shareModal));
     this.dom.themeChips?.addEventListener('click', (e) => {
       const chip = e.target.closest('.hud-theme-chip');
       if (!chip) return;
       this.dom.themeChips.querySelectorAll('.hud-theme-chip').forEach(c => c.classList.remove('active'));
       chip.classList.add('active');
-      this.embedTheme = chip.dataset.theme;
+      this.embedTheme = chip.dataset.theme || 'blue';
       this.updateShareEmbedConfig();
     });
-
-    // Share Modal: Format selector
     this.dom.embedFormatSelect?.addEventListener('change', (e) => {
       this.embedFormat = e.target.value;
       if (this.dom.singleGameGroup) {
@@ -448,201 +654,122 @@ class TrophyVaultApp {
       }
       this.updateShareEmbedConfig();
     });
-
-    // Share Modal: Target Game selector
     this.dom.singleGameSelect?.addEventListener('change', (e) => {
       this.embedAppid = e.target.value;
       this.updateShareEmbedConfig();
     });
-
-    // Share Modal: Copy buttons
     document.querySelectorAll('.hud-copy-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         const targetId = btn.dataset.target;
-        let inputEl = null;
-        if (targetId === 'ghMarkdown') inputEl = this.dom.ghMarkdownSnippet;
-        if (targetId === 'badgeMarkdown') inputEl = this.dom.badgeMarkdownSnippet;
-        if (targetId === 'htmlTag') inputEl = this.dom.htmlTagSnippet;
-        if (targetId === 'directUrl') inputEl = this.dom.directUrlSnippet;
-
+        const map = {
+          ghMarkdown: this.dom.ghMarkdownSnippet,
+          badgeMarkdown: this.dom.badgeMarkdownSnippet,
+          htmlTag: this.dom.htmlTagSnippet,
+          directUrl: this.dom.directUrlSnippet
+        };
+        const inputEl = map[targetId];
         if (inputEl && inputEl.value) {
           this.copyTextToClipboard(inputEl.value, `Copied ${targetId} snippet!`);
         }
       });
     });
 
-    // Scroll To Top Button
-    const scrollToTopBtn = this.dom.scrollToTopBtn || document.getElementById('scrollToTopBtn');
-    if (scrollToTopBtn) {
-      window.addEventListener('scroll', () => {
-        scrollToTopBtn.classList.toggle('is-visible', window.scrollY > 250);
-      }, { passive: true });
+    // Backdrop & Escape modal closing
+    [this.dom.gameModal, this.dom.shareModal, this.dom.settingsModal, this.dom.authModal].forEach(modal => {
+      modal?.addEventListener('click', (e) => {
+        if (e.target === modal) this.closeModal(modal);
+      });
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      this.closeModal(this.dom.gameModal);
+      this.closeModal(this.dom.shareModal);
+      this.closeModal(this.dom.settingsModal);
+      this.closeModal(this.dom.authModal);
+    });
 
-      scrollToTopBtn.addEventListener('click', () => {
+    // Scroll to top
+    if (this.dom.scrollToTopBtn) {
+      window.addEventListener('scroll', () => {
+        this.dom.scrollToTopBtn.classList.toggle('is-visible', window.scrollY > 250);
+      }, { passive: true });
+      this.dom.scrollToTopBtn.addEventListener('click', () => {
         window.scrollTo({ top: 0, behavior: 'smooth' });
       });
     }
   }
 
-  /**
-   * Connect to Server-Sent Events endpoint for real-time library updates
-   */
   initLiveEvents() {
-    if (typeof window === 'undefined' || typeof window.EventSource === 'undefined') {
-      console.warn('[TrophyVault] EventSource not supported by browser.');
-      return;
-    }
-
+    if (typeof window === 'undefined' || typeof window.EventSource === 'undefined') return;
     if (this.eventSource) {
-      try {
-        this.eventSource.close();
-      } catch (_) {}
+      try { this.eventSource.close(); } catch (_) {}
       this.eventSource = null;
     }
-
     try {
-      const source = new EventSource('/api/events');
+      const target = this.viewedUsername
+        ? `/api/u/${encodeURIComponent(this.viewedUsername)}/events`
+        : '/api/events';
+      const source = new EventSource(target);
       this.eventSource = source;
-
-      source.addEventListener('update', () => {
+      const onRefresh = () => {
         this.loadData({ silent: true });
         this.refreshSettingsStatus();
-        if (this.steamSyncActive) {
-          this.setSteamSyncUiState(false);
-          this.showToast('Steam library synced!', 'Dashboard refreshed with latest data.');
-        }
-        if (this.recompLauncherSyncActive) {
-          this.recompLauncherSyncActive = false;
-          this.showToast('RecompLauncher profile synced!', 'Dashboard refreshed with latest data.');
-        }
-        if (this.cloudRedirectSyncActive) {
-          this.cloudRedirectSyncActive = false;
-          this.showToast('CloudRedirect S3 synced!', 'Dashboard refreshed with latest data.');
-        }
-      });
-
-      source.addEventListener('message', (event) => {
-        if (event.data === 'refresh' || event.data === 'update') {
-          this.loadData({ silent: true });
-          this.refreshSettingsStatus();
-          if (this.steamSyncActive) {
-            this.setSteamSyncUiState(false);
-            this.showToast('Steam library synced!', 'Dashboard refreshed with latest data.');
-          }
-          if (this.recompLauncherSyncActive) {
-            this.recompLauncherSyncActive = false;
-            this.showToast('RecompLauncher profile synced!', 'Dashboard refreshed with latest data.');
-          }
-          if (this.cloudRedirectSyncActive) {
-            this.cloudRedirectSyncActive = false;
-            this.showToast('CloudRedirect S3 synced!', 'Dashboard refreshed with latest data.');
-          }
-        }
-      });
-
-      source.onerror = (err) => {
-        // EventSource will automatically attempt reconnection.
-        // If readyState is CLOSED (2), we log without crashing.
-        if (source.readyState === EventSource.CLOSED) {
-          console.debug('[TrophyVault] Live events SSE closed. Background auto-refresh active.');
-        } else {
-          console.debug('[TrophyVault] Live events SSE reconnecting...');
-        }
       };
-    } catch (err) {
-      console.warn('[TrophyVault] Failed to initialize live events SSE:', err);
-    }
+      source.addEventListener('update', onRefresh);
+      source.addEventListener('message', (e) => {
+        if (e.data === 'refresh' || e.data === 'update') onRefresh();
+      });
+    } catch (_) {}
   }
 
-  /**
-   * Setup background interval for periodic auto-refresh every 30 seconds
-   */
   initAutoRefresh() {
-    if (this.autoRefreshInterval) {
-      clearInterval(this.autoRefreshInterval);
-    }
+    if (this.autoRefreshInterval) clearInterval(this.autoRefreshInterval);
     this.autoRefreshInterval = setInterval(() => {
-      this.loadData({ silent: true });
+      if (!this.setupRequired) this.loadData({ silent: true });
     }, 30000);
   }
 
-  /**
-   * Fetch data from TrophyVault REST endpoints
-   */
   async loadData({ silent = false } = {}) {
-    if (!silent && this.dom.refreshBtn) {
-      this.dom.refreshBtn.classList.add('loading');
-    }
-
     try {
-      const [health, stats, games] = await Promise.all([
-        this.api.getHealth(),
-        this.api.getStats(),
-        this.api.getGames()
+      const targetUser = this.viewedUsername || '';
+      const [stats, games] = await Promise.all([
+        this.api.getStats(targetUser),
+        this.api.getGames(targetUser)
       ]);
-
-      if (this.dom.appVersionBadge) {
-        const rawVer = health?.version ? String(health.version).trim() : '0.3.3';
-        this.dom.appVersionBadge.textContent = rawVer.startsWith('v') ? rawVer : `v${rawVer}`;
-      }
-
-      this.games = Array.isArray(games) ? games.map(g => ({
-        ...g,
-        name: cleanGameTitle(g.name)
-      })) : [];
+      this.games = Array.isArray(games)
+        ? games.map(g => ({ ...g, name: cleanGameTitle(g.name) }))
+        : [];
       this.stats = stats;
-
       this.renderHeaderAndHero();
       this.populateSingleGameDropdown();
       this.applyFilterAndSort();
     } catch (err) {
       console.error('[TrophyVault] Error loading data:', err);
-      if (!silent) {
-        this.showToast('Failed to load library data', 'error');
-      }
-    } finally {
-      if (!silent && this.dom.refreshBtn) {
-        this.dom.refreshBtn.classList.remove('loading');
-      }
+      if (!silent) this.showToast('Failed to load library data');
     }
   }
 
-  /**
-   * Update header persona name, initial, and slogan
-   */
   updatePersonaHeader(username, slogan) {
-    const persona = (username || '').trim() || 'MOHANDL3G';
+    const persona = (username || '').trim() || 'TrophyVault';
     if (this.dom.personaName) this.dom.personaName.textContent = persona;
     if (this.dom.personaInitial) this.dom.personaInitial.textContent = persona.charAt(0).toUpperCase();
-
-    // Slogan display: default to empty/hidden if not provided or empty string
     if (this.dom.personaLabel) {
       const cleanSlogan = (slogan || '').trim();
-      if (cleanSlogan.length > 0) {
-        this.dom.personaLabel.textContent = cleanSlogan.toUpperCase();
-        this.dom.personaLabel.style.display = 'block';
-      } else {
-        this.dom.personaLabel.textContent = '';
-        this.dom.personaLabel.style.display = 'none';
-      }
+      this.dom.personaLabel.textContent = cleanSlogan ? cleanSlogan.toUpperCase() : '';
+      this.dom.personaLabel.style.display = cleanSlogan ? 'block' : 'none';
     }
   }
 
-  /**
-   * Render Header Persona & Hero Stats Banner
-   */
   renderHeaderAndHero() {
     const games = this.games;
     const stats = this.stats || {};
+    this.updatePersonaHeader(stats.username || stats.account_username, stats.slogan);
 
-    this.updatePersonaHeader(
-      stats.username || stats.persona_name || stats.personaName,
-      stats.slogan
-    );
-
-    // Avatar image loading with initial fallback
+    const avatarPath = this.viewedUsername
+      ? `/api/u/${encodeURIComponent(this.viewedUsername)}/avatar?t=${Date.now()}`
+      : `/api/avatar?t=${Date.now()}`;
     if (this.dom.personaAvatarImg) {
-      this.dom.personaAvatarImg.src = `/api/avatar?t=${Date.now()}`;
+      this.dom.personaAvatarImg.src = avatarPath;
       this.dom.personaAvatarImg.onload = () => {
         this.dom.personaAvatarImg.style.display = 'block';
         if (this.dom.personaInitial) this.dom.personaInitial.style.display = 'none';
@@ -653,29 +780,17 @@ class TrophyVaultApp {
       };
     }
 
-    // Stats calculation
-    const totalGames = stats.total_games ?? stats.total_configs ?? games.length;
+    const totalGames = stats.total_games ?? games.length;
     const completedGames = stats.perfect_games ?? games.filter(g => g.platinum || g.pct === 100).length;
-    
-    let completionRate = 0;
-    if (stats.completion_rate !== undefined) {
-      completionRate = Number(stats.completion_rate);
-    } else if (totalGames > 0) {
-      completionRate = (completedGames / totalGames) * 100;
-    }
-
-    let playtimeMinutes = stats.total_playtime_minutes;
-    if (playtimeMinutes === undefined) {
-      playtimeMinutes = games.reduce((acc, g) => acc + (g.playtime_minutes || 0), 0);
-    }
-
-    // OVR score
+    const completionRate = stats.completion_rate !== undefined
+      ? Number(stats.completion_rate)
+      : (totalGames > 0 ? (completedGames / totalGames) * 100 : 0);
+    const playtimeMinutes = stats.total_playtime_minutes !== undefined
+      ? stats.total_playtime_minutes
+      : games.reduce((acc, g) => acc + (g.playtime_minutes || 0), 0);
     let ovr = stats.ovr_score;
-    if (ovr === undefined || ovr === 0) {
-      ovr = Math.min(99, Math.round((completionRate * 0.8) + (completedGames * 3) + 15));
-    }
+    if (ovr === undefined) ovr = 0;
 
-    // Populate DOM
     if (this.dom.ovrScoreVal) this.dom.ovrScoreVal.textContent = ovr;
     if (this.dom.ovrTierVal) this.dom.ovrTierVal.textContent = getOvrTier(ovr);
     if (this.dom.statTotalGames) this.dom.statTotalGames.textContent = totalGames;
@@ -687,39 +802,30 @@ class TrophyVaultApp {
     const links = stats.links || {};
     const safeSteamUrl = sanitizeHttpUrl(links.steam_url);
     const safeRecompUrl = sanitizeHttpUrl(links.recomplauncher_url);
-    if (this.dom.profileLinkSteam && safeSteamUrl) this.dom.profileLinkSteam.href = safeSteamUrl;
-    if (this.dom.profileLinkRecomp && safeRecompUrl) this.dom.profileLinkRecomp.href = safeRecompUrl;
+    if (this.dom.profileLinkSteam) {
+      this.dom.profileLinkSteam.href = safeSteamUrl || '#';
+      this.dom.profileLinkSteam.style.display = safeSteamUrl ? 'inline-flex' : 'none';
+    }
+    if (this.dom.profileLinkRecomp) {
+      this.dom.profileLinkRecomp.href = safeRecompUrl || '#';
+      this.dom.profileLinkRecomp.style.display = safeRecompUrl ? 'inline-flex' : 'none';
+    }
   }
 
-  /**
-   * Apply filters and sorting to the unified games collection
-   */
   applyFilterAndSort() {
     let result = [...this.games];
-
-    // Filter by platform
     if (this.selectedPlatform !== 'all') {
-      result = result.filter(g => {
-        const norm = normalizePlatform(g.platform, g.source).toLowerCase();
-        return norm === this.selectedPlatform;
-      });
+      result = result.filter(g => normalizePlatform(g.platform, g.source).toLowerCase() === this.selectedPlatform);
     }
-
-    // Filter by 100% Only
     if (this.perfectOnly) {
       result = result.filter(g => g.platinum === true || g.pct === 100 || (g.unlocked === g.total && g.total > 0));
     }
-
-    // Filter by search query
     if (this.searchQuery) {
-      result = result.filter(g => {
-        const nameMatch = (g.name || '').toLowerCase().includes(this.searchQuery);
-        const appidMatch = (g.appid || '').toString().toLowerCase().includes(this.searchQuery);
-        return nameMatch || appidMatch;
-      });
+      result = result.filter(g =>
+        (g.name || '').toLowerCase().includes(this.searchQuery) ||
+        (g.appid || '').toString().toLowerCase().includes(this.searchQuery)
+      );
     }
-
-    // Sort
     result.sort((a, b) => {
       switch (this.currentSort) {
         case 'playtime_desc':
@@ -743,22 +849,16 @@ class TrophyVaultApp {
           return 0;
       }
     });
-
     this.filteredGames = result;
     this.renderLibrary();
   }
 
-  /**
-   * Render the games library in current view mode
-   */
   renderLibrary() {
     const count = this.filteredGames.length;
     if (this.dom.libraryCountBadge) {
-      if (this.perfectOnly) {
-        this.dom.libraryCountBadge.textContent = `${count} ${count === 1 ? 'PERFECT TITLE' : 'PERFECT TITLES'}`;
-      } else {
-        this.dom.libraryCountBadge.textContent = `${count} ${count === 1 ? 'GAME' : 'GAMES'}`;
-      }
+      this.dom.libraryCountBadge.textContent = this.perfectOnly
+        ? `${count} ${count === 1 ? 'PERFECT TITLE' : 'PERFECT TITLES'}`
+        : `${count} ${count === 1 ? 'GAME' : 'GAMES'}`;
     }
 
     if (this.games.length === 0 || count === 0) {
@@ -769,7 +869,6 @@ class TrophyVaultApp {
     }
 
     if (this.dom.emptyState) this.dom.emptyState.style.display = 'none';
-
     if (this.currentView === 'grid') {
       if (this.dom.gamesGrid) this.dom.gamesGrid.style.display = 'grid';
       if (this.dom.gamesTableContainer) this.dom.gamesTableContainer.style.display = 'none';
@@ -781,9 +880,6 @@ class TrophyVaultApp {
     }
   }
 
-  /**
-   * Resolve banner image URL for a game card/modal (cover_url -> Steam header -> fallback SVG)
-   */
   getGameBannerUrl(game) {
     const coverUrl = game?.cover_url ? String(game.cover_url).trim() : '';
     if (coverUrl && (coverUrl.startsWith('https://') || coverUrl.startsWith('http://') || coverUrl.startsWith('/'))) {
@@ -795,9 +891,6 @@ class TrophyVaultApp {
     return generateFallbackBanner(game?.name, game?.platform);
   }
 
-  /**
-   * Render Grid View cards
-   */
   renderGamesGrid() {
     if (!this.dom.gamesGrid) return;
     this.dom.gamesGrid.innerHTML = '';
@@ -809,12 +902,9 @@ class TrophyVaultApp {
       card.setAttribute('tabindex', '0');
 
       const isCompleted = game.platinum === true || game.pct === 100 || (game.unlocked === game.total && game.total > 0);
-      if (isCompleted) {
-        card.classList.add('is-perfect');
-      }
+      if (isCompleted) card.classList.add('is-perfect');
 
       const bannerUrl = this.getGameBannerUrl(game);
-
       const lastPlayedStr = game.last_played > 0 ? formatTrophyUnlockTime(game.last_played) : null;
 
       card.innerHTML = `
@@ -856,7 +946,6 @@ class TrophyVaultApp {
       img.addEventListener('error', () => {
         img.src = generateFallbackBanner(game.name, game.platform);
       });
-
       card.addEventListener('click', () => this.openGameModal(game));
       card.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ' ') {
@@ -864,14 +953,10 @@ class TrophyVaultApp {
           this.openGameModal(game);
         }
       });
-
       this.dom.gamesGrid.appendChild(card);
     });
   }
 
-  /**
-   * Render Table View rows
-   */
   renderGamesTable() {
     if (!this.dom.gamesTableBody) return;
     this.dom.gamesTableBody.innerHTML = '';
@@ -879,19 +964,11 @@ class TrophyVaultApp {
     this.filteredGames.forEach(game => {
       const row = document.createElement('tr');
       const isCompleted = game.platinum === true || game.pct === 100 || (game.unlocked === game.total && game.total > 0);
-      if (isCompleted) {
-        row.classList.add('is-perfect');
-      }
-
+      if (isCompleted) row.classList.add('is-perfect');
       const bannerUrl = this.getGameBannerUrl(game);
-
       let statusBadge = '<span class="table-status-pill status-in-progress">In Progress</span>';
-      if (isCompleted) {
-        statusBadge = '<span class="table-status-pill status-completed">100% Complete</span>';
-      } else if (!game.unlocked || game.unlocked === 0) {
-        statusBadge = '<span class="table-status-pill status-not-started">Not Started</span>';
-      }
-
+      if (isCompleted) statusBadge = '<span class="table-status-pill status-completed">100% Complete</span>';
+      else if (!game.unlocked) statusBadge = '<span class="table-status-pill status-not-started">Not Started</span>';
       const lastPlayedStr = game.last_played > 0 ? formatTrophyUnlockTime(game.last_played) : null;
 
       row.innerHTML = `
@@ -914,24 +991,18 @@ class TrophyVaultApp {
         <td class="col-playtime" style="font-family: var(--font-mono);">${formatPlaytime(game.playtime_minutes)}</td>
         <td class="col-last-played">${lastPlayedStr || '—'}</td>
         <td class="col-status">${statusBadge}</td>
-        <td class="col-action">
-          <button class="hud-btn hud-btn-outline" style="padding: 3px 8px; font-size: 0.72rem;">Inspect</button>
-        </td>
+        <td class="col-action"><button class="hud-btn hud-btn-outline" style="padding: 3px 8px; font-size: 0.72rem;">Inspect</button></td>
       `;
 
       const img = row.querySelector('.table-game-thumb');
       img.addEventListener('error', () => {
         img.src = generateFallbackBanner(game.name, game.platform);
       });
-
       row.addEventListener('click', () => this.openGameModal(game));
       this.dom.gamesTableBody.appendChild(row);
     });
   }
 
-  /**
-   * Set grid vs table view mode
-   */
   setViewMode(mode) {
     this.currentView = mode;
     if (this.dom.viewGridBtn) {
@@ -945,177 +1016,81 @@ class TrophyVaultApp {
     this.renderLibrary();
   }
 
-  /**
-   * Open Game Detail Modal and fetch trophy manifest
-   * @param {string|number|object} gameOrId - Game object or game identifier
-   */
   async openGameModal(gameOrId) {
-    let game = null;
-    let gameId = null;
-
-    if (typeof gameOrId === 'object' && gameOrId !== null) {
-      game = gameOrId;
-      gameId = game.id || game.appid;
-    } else if (typeof gameOrId === 'string' || typeof gameOrId === 'number') {
-      gameId = String(gameOrId);
-      game = this.games.find(g => String(g.id) === gameId || String(g.appid) === gameId) || null;
-    }
-
-    if (!game) {
-      game = {
-        id: gameId,
-        appid: gameId,
-        name: 'Game Details',
-        platform: 'Unknown',
-        playtime_minutes: 0,
-        pct: 0,
-        unlocked: 0,
-        total: 0,
-        trophies: []
-      };
-    }
+    const game = typeof gameOrId === 'object' && gameOrId !== null
+      ? gameOrId
+      : this.games.find(g => String(g.id) === String(gameOrId) || String(g.appid) === String(gameOrId)) || null;
+    if (!game) return;
 
     this.selectedModalGame = game;
     this.trophyFilter = 'all';
+    this.dom.modalTrophyFilterPills?.querySelectorAll('.pill').forEach(p => {
+      p.classList.toggle('active', p.dataset.filter === 'all');
+    });
 
-    // Reset trophy filter pills
-    if (this.dom.modalTrophyFilterPills) {
-      this.dom.modalTrophyFilterPills.querySelectorAll('.pill').forEach(p => {
-        p.classList.toggle('active', p.dataset.filter === 'all');
-      });
-    }
-
-    // Set Header Banner
     const bannerUrl = this.getGameBannerUrl(game);
-
     if (this.dom.modalGameBanner) {
-      const safeCssUrl = bannerUrl.replace(/['"()\\\r\n]/g, (ch) => encodeURIComponent(ch));
+      const safeCssUrl = bannerUrl.replace(/['"()\\\r\n]/g, ch => encodeURIComponent(ch));
       this.dom.modalGameBanner.style.backgroundImage = `url('${safeCssUrl}')`;
     }
     if (this.dom.modalGamePlatform) {
       this.dom.modalGamePlatform.textContent = normalizePlatform(game.platform, game.source).toUpperCase();
     }
-    if (this.dom.modalGameTitle) {
-      this.dom.modalGameTitle.textContent = game.name;
-    }
+    if (this.dom.modalGameTitle) this.dom.modalGameTitle.textContent = game.name;
     if (this.dom.modalGameAppid) {
-      if (game.appid) {
-        this.dom.modalGameAppid.textContent = `AppID: ${game.appid}`;
-      } else if (game.source === 'recomplauncher' && game.id) {
+      if (game.appid) this.dom.modalGameAppid.textContent = `AppID: ${game.appid}`;
+      else if (game.source === 'recomplauncher' && game.id) {
         this.dom.modalGameAppid.textContent = `RecompLauncher: ${String(game.id).replace(/^recomp:/, '')}`;
-      } else {
-        this.dom.modalGameAppid.textContent = 'AppID: N/A';
-      }
+      } else this.dom.modalGameAppid.textContent = 'AppID: N/A';
     }
     if (this.dom.modalGamePlaytime) {
       this.dom.modalGamePlaytime.textContent = `Playtime: ${formatPlaytime(game.playtime_minutes)}`;
     }
     const lastPlayedStr = game.last_played > 0 ? formatTrophyUnlockTime(game.last_played) : null;
     if (this.dom.modalGameLastPlayed && this.dom.modalGameLastPlayedBullet) {
-      if (lastPlayedStr) {
-        this.dom.modalGameLastPlayed.textContent = `Last Played: ${lastPlayedStr}`;
-        this.dom.modalGameLastPlayed.style.display = 'inline';
-        this.dom.modalGameLastPlayedBullet.style.display = 'inline';
-      } else {
-        this.dom.modalGameLastPlayed.textContent = '';
-        this.dom.modalGameLastPlayed.style.display = 'none';
-        this.dom.modalGameLastPlayedBullet.style.display = 'none';
-      }
+      this.dom.modalGameLastPlayed.textContent = lastPlayedStr ? `Last Played: ${lastPlayedStr}` : '';
+      this.dom.modalGameLastPlayed.style.display = lastPlayedStr ? 'inline' : 'none';
+      this.dom.modalGameLastPlayedBullet.style.display = lastPlayedStr ? 'inline' : 'none';
     }
 
-    // Stats bar
-    if (this.dom.modalGamePct) this.dom.modalGamePct.textContent = `${game.pct || 0}%`;
-    if (this.dom.modalGameTrophies) this.dom.modalGameTrophies.textContent = `${game.unlocked || 0} / ${game.total || 0}`;
-    if (this.dom.modalGameStatus) {
+    const updateProgressStats = () => {
       const isPerfect = game.platinum === true || game.pct === 100;
-      this.dom.modalGameStatus.textContent = isPerfect ? '100% Perfect' : (game.unlocked > 0 ? 'In Progress' : 'Not Started');
-      this.dom.modalGameStatus.style.color = isPerfect ? 'var(--gold)' : 'var(--cyan)';
-    }
-    if (this.dom.modalGameProgressFill) {
-      this.dom.modalGameProgressFill.style.width = `${game.pct || 0}%`;
-    }
-
-    // Open modal immediately
+      if (this.dom.modalGamePct) this.dom.modalGamePct.textContent = `${game.pct || 0}%`;
+      if (this.dom.modalGameTrophies) this.dom.modalGameTrophies.textContent = `${game.unlocked || 0} / ${game.total || 0}`;
+      if (this.dom.modalGameProgressFill) this.dom.modalGameProgressFill.style.width = `${game.pct || 0}%`;
+      if (this.dom.modalGameStatus) {
+        this.dom.modalGameStatus.textContent = isPerfect ? '100% Perfect' : (game.unlocked > 0 ? 'In Progress' : 'Not Started');
+        this.dom.modalGameStatus.style.color = isPerfect ? 'var(--gold)' : 'var(--cyan)';
+      }
+    };
+    updateProgressStats();
     this.openModal(this.dom.gameModal);
 
-    // Initial render or loading indicator
-    if (game.trophies && game.trophies.length > 0) {
-      this.renderModalTrophies();
-    } else {
-      if (this.dom.modalTrophiesList) {
-        this.dom.modalTrophiesList.innerHTML = `
-          <div class="hud-trophies-loading">
-            <div class="preview-spinner" style="width: 24px; height: 24px; border-width: 2px;"></div>
-            <span>Loading trophy manifest...</span>
-          </div>
-        `;
-      }
-    }
-
-    // Fetch individual trophies from GET /api/games/${gameId}/trophies
-    const lookupId = game.id || game.appid || gameId;
+    const lookupId = game.id || game.appid;
     if (lookupId) {
       try {
-        let res = await fetch(`/api/games/${encodeURIComponent(lookupId)}/trophies`, {
-          cache: 'no-store',
-          headers: { 'Accept': 'application/json' }
-        });
-
-        // Fallback to appid if lookupId was game.id and returned 404
-        if (!res.ok && res.status === 404 && game.appid && game.appid !== lookupId) {
-          res = await fetch(`/api/games/${encodeURIComponent(game.appid)}/trophies`, {
-            cache: 'no-store',
-            headers: { 'Accept': 'application/json' }
-          });
-        }
-
-        if (res.ok) {
-          const data = await res.json();
-          const trophies = Array.isArray(data) ? data : (data.trophies || []);
+        const trophies = await this.api.getGameTrophies(lookupId, this.viewedUsername);
+        if (Array.isArray(trophies)) {
           game.trophies = trophies;
-          game.trophiesLoaded = true;
-
-          // Update header stats with actual trophy counts if defined
           if (trophies.length > 0) {
             const unlockedCount = trophies.filter(t => Boolean(t.unlocked_time || t.unlocked)).length;
             game.total = trophies.length;
             game.unlocked = unlockedCount;
             game.pct = Math.round((unlockedCount / trophies.length) * 100);
-            if (this.dom.modalGamePct) this.dom.modalGamePct.textContent = `${game.pct}%`;
-            if (this.dom.modalGameTrophies) this.dom.modalGameTrophies.textContent = `${game.unlocked} / ${game.total}`;
-            if (this.dom.modalGameProgressFill) this.dom.modalGameProgressFill.style.width = `${game.pct}%`;
-            if (this.dom.modalGameStatus) {
-              const isPerfect = game.platinum === true || game.pct === 100;
-              this.dom.modalGameStatus.textContent = isPerfect ? '100% Perfect' : (game.unlocked > 0 ? 'In Progress' : 'Not Started');
-              this.dom.modalGameStatus.style.color = isPerfect ? 'var(--gold)' : 'var(--cyan)';
-            }
+            updateProgressStats();
           }
-        } else {
-          console.warn(`[TrophyVault] /api/games/${lookupId}/trophies returned HTTP ${res.status}`);
-          if (!game.trophies) game.trophies = [];
         }
       } catch (err) {
-        console.warn(`[TrophyVault] Error fetching trophies for ${lookupId}:`, err);
-        if (!game.trophies) game.trophies = [];
+        console.warn('[TrophyVault] Error loading trophies:', err);
       }
-    } else {
-      if (!game.trophies) game.trophies = [];
     }
 
-    // Re-render modal trophies if this game is still the active modal
-    if (this.selectedModalGame && (this.selectedModalGame.id === game.id || this.selectedModalGame.appid === game.appid)) {
-      this.renderModalTrophies();
-    }
+    if (this.selectedModalGame === game) this.renderModalTrophies();
   }
 
-  /**
-   * Render trophy manifest inside the Game Detail Modal
-   */
   renderModalTrophies() {
     if (!this.dom.modalTrophiesList || !this.selectedModalGame) return;
-    const game = this.selectedModalGame;
-    const trophies = game.trophies || [];
-
+    const trophies = this.selectedModalGame.trophies || [];
     const unlockedCount = trophies.filter(t => Boolean(t.unlocked_time || t.unlocked)).length;
     const lockedCount = trophies.length - unlockedCount;
 
@@ -1123,125 +1098,86 @@ class TrophyVaultApp {
     if (this.dom.countUnlockedTrophies) this.dom.countUnlockedTrophies.textContent = unlockedCount;
     if (this.dom.countLockedTrophies) this.dom.countLockedTrophies.textContent = lockedCount;
 
-    this.dom.modalTrophiesList.innerHTML = '';
+    const filtered = trophies.filter(t => {
+      const isU = Boolean(t.unlocked_time || t.unlocked);
+      if (this.trophyFilter === 'unlocked') return isU;
+      if (this.trophyFilter === 'locked') return !isU;
+      return true;
+    });
 
-    // Empty state if title has no achievements or trophies defined
-    if (trophies.length === 0) {
-      this.dom.modalTrophiesList.innerHTML = `
-        <div class="hud-trophies-empty">
-          <div class="empty-icon">🏆</div>
-          <p class="empty-title">No Trophies Defined</p>
-          <p class="empty-desc">This title does not have any achievement or trophy manifest entries registered.</p>
-        </div>
-      `;
-      return;
-    }
-
-    let filtered = trophies;
-    if (this.trophyFilter === 'unlocked') {
-      filtered = trophies.filter(t => Boolean(t.unlocked_time || t.unlocked));
-    } else if (this.trophyFilter === 'locked') {
-      filtered = trophies.filter(t => !t.unlocked_time && !t.unlocked);
-    }
-
-    // Filter empty state
     if (filtered.length === 0) {
       this.dom.modalTrophiesList.innerHTML = `
         <div class="hud-trophies-empty">
-          <p class="empty-title">No Trophies Found</p>
-          <p class="empty-desc">No trophies match the "${this.escapeHtml(this.trophyFilter)}" filter.</p>
+          <div class="empty-icon">&#127942;</div>
+          <p class="empty-title">No Trophies Defined</p>
+          <p class="empty-desc">No trophy entries match this filter for the selected game.</p>
         </div>
       `;
       return;
     }
 
-    filtered.forEach(trophy => {
-      const isUnlocked = Boolean(trophy.unlocked_time || trophy.unlocked);
-      const formattedDate = formatTrophyUnlockTime(trophy.unlocked_time);
-
-      const card = document.createElement('div');
-      card.className = `hud-trophy-card hud-trophy-item ${isUnlocked ? 'unlocked' : 'locked'}`;
-
-      card.innerHTML = `
+    this.dom.modalTrophiesList.innerHTML = '';
+    filtered.forEach(t => {
+      const isU = Boolean(t.unlocked_time || t.unlocked);
+      const unlockDate = isU ? formatTrophyUnlockTime(t.unlocked_time) : null;
+      const item = document.createElement('div');
+      item.className = `hud-trophy-card hud-trophy-item ${isU ? 'unlocked' : 'locked'}`;
+      item.innerHTML = `
         <div class="trophy-info">
           <div class="trophy-top-line">
-            <span class="trophy-name">${this.escapeHtml(trophy.name || trophy.title || 'Trophy')}</span>
-            <span class="trophy-status-badge ${isUnlocked ? 'status-unlocked' : 'status-locked'}">
-              ${isUnlocked ? `
-                <svg class="trophy-status-icon check-icon" viewBox="0 0 24 24" width="13" height="13" fill="currentColor">
-                  <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/>
-                </svg>
-                <span>Unlocked${formattedDate ? ` (${formattedDate})` : ''}</span>
-              ` : `
-                <svg class="trophy-status-icon lock-icon" viewBox="0 0 24 24" width="13" height="13" fill="currentColor">
-                  <path d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/>
-                </svg>
-                <span>Locked</span>
-              `}
+            <span class="trophy-name">${this.escapeHtml(t.name || t.id)}</span>
+            <span class="trophy-status-badge ${isU ? 'status-unlocked' : 'status-locked'}">
+              <span>${isU ? (unlockDate ? `Unlocked (${unlockDate})` : 'Unlocked') : 'Locked'}</span>
             </span>
           </div>
-          <div class="trophy-desc">${this.escapeHtml(trophy.description || 'No description available')}</div>
+          <div class="trophy-desc">${this.escapeHtml(t.description || 'Hidden achievement')}</div>
         </div>
       `;
-
-      this.dom.modalTrophiesList.appendChild(card);
+      this.dom.modalTrophiesList.appendChild(item);
     });
   }
 
-  /**
-   * Populate target game selector for Single Game Embed
-   */
   populateSingleGameDropdown() {
-    if (!this.dom.singleGameSelect) return;
-    this.dom.singleGameSelect.innerHTML = '';
-
-    this.games.forEach((game, index) => {
+    const sel = this.dom.singleGameSelect;
+    if (!sel) return;
+    const prev = sel.value || this.embedAppid;
+    sel.innerHTML = '';
+    const sorted = [...this.games].sort((a, b) => (b.pct - a.pct) || (b.playtime_minutes - a.playtime_minutes));
+    sorted.forEach(g => {
       const opt = document.createElement('option');
-      opt.value = game.appid || game.id || String(index);
-      opt.textContent = `${game.name} (${normalizePlatform(game.platform, game.source)})`;
-      this.dom.singleGameSelect.appendChild(opt);
+      const val = g.appid || g.id;
+      opt.value = val;
+      opt.textContent = `${g.name} (${g.pct || 0}%)`;
+      if (String(val) === String(prev)) opt.selected = true;
+      sel.appendChild(opt);
     });
-
-    if (this.games.length > 0 && !this.embedAppid) {
-      this.embedAppid = this.games[0].appid || this.games[0].id || '';
-    }
+    if (!sel.value && sorted.length > 0) sel.selectedIndex = 0;
   }
 
-  /**
-   * Update Share & Embed live preview image and code snippets
-   */
   updateShareEmbedConfig() {
     const origin = window.location.origin || 'http://localhost:5050';
-    let path = '';
+    const userTarget = this.activeTargetUsername();
+    const useScoped = Boolean(userTarget && !this.isViewingDefaultUser());
+    const apiBase = useScoped ? `/api/u/${encodeURIComponent(userTarget)}` : '/api';
+    const linkUrl = useScoped ? `${origin}/u/${encodeURIComponent(userTarget)}` : `${origin}/`;
 
+    let path = '';
     if (this.embedFormat === 'badge') {
-      path = `/api/badge.svg?theme=${this.embedTheme}`;
+      path = `${apiBase}/badge.svg?theme=${this.embedTheme}`;
     } else if (this.embedFormat === 'single') {
       const appid = this.dom.singleGameSelect?.value || this.embedAppid || '';
-      path = `/api/passport.svg?theme=${this.embedTheme}&mode=single&appid=${encodeURIComponent(appid)}`;
+      path = `${apiBase}/passport.svg?theme=${this.embedTheme}&mode=single&appid=${encodeURIComponent(appid)}`;
     } else {
-      path = `/api/passport.svg?theme=${this.embedTheme}&mode=passport`;
+      path = `${apiBase}/passport.svg?theme=${this.embedTheme}&mode=passport`;
     }
 
     const fullUrl = `${origin}${path}`;
-    const homeUrl = `${origin}/`;
-
-    if (this.dom.previewUrlDisplay) {
-      this.dom.previewUrlDisplay.textContent = path;
-    }
-
-    // Update Live Image
+    if (this.dom.previewUrlDisplay) this.dom.previewUrlDisplay.textContent = path;
     if (this.dom.passportLiveImg) {
       if (this.dom.previewSpinner) this.dom.previewSpinner.style.display = 'flex';
       this.dom.passportLiveImg.style.opacity = '0.3';
-
       const tempImg = new Image();
-      tempImg.onload = () => {
-        this.dom.passportLiveImg.src = fullUrl;
-        this.dom.passportLiveImg.style.opacity = '1';
-        if (this.dom.previewSpinner) this.dom.previewSpinner.style.display = 'none';
-      };
-      tempImg.onerror = () => {
+      tempImg.onload = tempImg.onerror = () => {
         this.dom.passportLiveImg.src = fullUrl;
         this.dom.passportLiveImg.style.opacity = '1';
         if (this.dom.previewSpinner) this.dom.previewSpinner.style.display = 'none';
@@ -1249,53 +1185,688 @@ class TrophyVaultApp {
       tempImg.src = fullUrl;
     }
 
-    // Code Snippets
-    if (this.dom.ghMarkdownSnippet) {
-      this.dom.ghMarkdownSnippet.value = `[![TrophyVault](${fullUrl})](${homeUrl})`;
+    const badgeUrl = `${origin}${apiBase}/badge.svg?theme=${this.embedTheme}`;
+    if (this.dom.ghMarkdownSnippet) this.dom.ghMarkdownSnippet.value = `[![TrophyVault](${fullUrl})](${linkUrl})`;
+    if (this.dom.badgeMarkdownSnippet) this.dom.badgeMarkdownSnippet.value = `[![TrophyVault Badge](${badgeUrl})](${linkUrl})`;
+    if (this.dom.htmlTagSnippet) this.dom.htmlTagSnippet.value = `<img src="${fullUrl}" alt="TrophyVault Passport" />`;
+    if (this.dom.directUrlSnippet) this.dom.directUrlSnippet.value = fullUrl;
+  }
+
+  // ===========================================================================
+  // First-Time Setup, Login, Register, Settings Tabs & Admin Controls
+  // ===========================================================================
+
+  async submitFirstTimeSetup() {
+    const username = this.dom.setupUsername?.value.trim() || '';
+    const display_name = this.dom.setupDisplayName?.value.trim() || '';
+    const password = this.dom.setupPassword?.value || '';
+    const confirm = this.dom.setupPasswordConfirm?.value || '';
+
+    if (password !== confirm) {
+      this.showToast('Passwords do not match', 'Please confirm the same password.');
+      return;
     }
-    if (this.dom.badgeMarkdownSnippet) {
-      const badgeUrl = `${origin}/api/badge.svg?theme=${this.embedTheme}`;
-      this.dom.badgeMarkdownSnippet.value = `[![TrophyVault Badge](${badgeUrl})](${homeUrl})`;
-    }
-    if (this.dom.htmlTagSnippet) {
-      this.dom.htmlTagSnippet.value = `<img src="${fullUrl}" alt="TrophyVault Passport" />`;
-    }
-    if (this.dom.directUrlSnippet) {
-      this.dom.directUrlSnippet.value = fullUrl;
+
+    const btn = this.dom.setupSubmitBtn;
+    if (btn) { btn.disabled = true; btn.textContent = 'Creating Admin...'; }
+
+    try {
+      await this.api.setupAdmin({ username, password, display_name: display_name || undefined });
+      this.viewedUsername = '';
+      await this.refreshAuthState();
+      this.renderViewMode();
+      await this.refreshPublicUsers();
+      this.initLiveEvents();
+      this.initAutoRefresh();
+      await this.loadData();
+      this.updateShareEmbedConfig();
+      this.refreshSettingsStatus();
+      this.showToast('Admin account created!', `Welcome, ${username}`);
+    } catch (err) {
+      this.showToast('Setup failed', err.message);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Create Admin Account & Initialize Vault'; }
     }
   }
 
-  /**
-   * Copy string to clipboard and trigger toast
-   */
-  async copyTextToClipboard(text, message = 'Copied to clipboard!') {
+  openAuthModal(tab = 'login') {
+    this.updateAuthHeaderUi();
+    this.switchAuthTab(tab);
+    this.openModal(this.dom.authModal);
+    if (tab === 'login') this.dom.loginUsername?.focus();
+  }
+
+  switchAuthTab(tab) {
+    const isReg = tab === 'register' && (this.registrationMode === 'open' || this.registrationMode === 'invite');
+    if (this.dom.authTabLogin) this.dom.authTabLogin.classList.toggle('active', !isReg);
+    if (this.dom.authTabRegister) this.dom.authTabRegister.classList.toggle('active', isReg);
+    if (this.dom.loginForm) this.dom.loginForm.style.display = isReg ? 'none' : 'flex';
+    if (this.dom.registerForm) this.dom.registerForm.style.display = isReg ? 'flex' : 'none';
+    if (this.dom.authModalTitle) {
+      this.dom.authModalTitle.textContent = isReg ? 'Create TrophyVault Account' : 'Sign In to TrophyVault';
+    }
+  }
+
+  async submitLogin() {
+    const username = this.dom.loginUsername?.value.trim() || '';
+    const password = this.dom.loginPassword?.value || '';
+    const btn = this.dom.loginSubmitBtn;
+    if (btn) { btn.disabled = true; btn.textContent = 'Signing in...'; }
     try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
+      await this.api.login({ username, password });
+      if (this.dom.loginPassword) this.dom.loginPassword.value = '';
+      await this.refreshAuthState();
+      this.closeModal(this.dom.authModal);
+      this.showToast('Signed in', `Welcome back, ${this.authUser?.display_name || username}`);
+      if (this.authUser) {
+        await this.switchShowcaseUser(this.authUser.username);
+      }
+    } catch (err) {
+      this.showToast('Sign in failed', err.message);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Sign In'; }
+    }
+  }
+
+  async submitRegister() {
+    const username = this.dom.registerUsername?.value.trim() || '';
+    const display_name = this.dom.registerDisplayName?.value.trim() || '';
+    const invite_code = this.dom.registerInviteCode?.value.trim() || '';
+    const password = this.dom.registerPassword?.value || '';
+    const btn = this.dom.registerSubmitBtn;
+    if (btn) { btn.disabled = true; btn.textContent = 'Creating account...'; }
+    try {
+      await this.api.register({
+        username,
+        password,
+        display_name: display_name || undefined,
+        invite_code: invite_code || undefined
+      });
+      if (this.dom.registerPassword) this.dom.registerPassword.value = '';
+      await this.refreshAuthState();
+      await this.refreshPublicUsers();
+      this.closeModal(this.dom.authModal);
+      this.showToast('Account created!', `Signed in as ${username}`);
+      await this.switchShowcaseUser(username);
+    } catch (err) {
+      this.showToast('Registration failed', err.message);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'Create Account'; }
+    }
+  }
+
+  async submitLogout() {
+    try {
+      await this.api.logout();
+      await this.refreshAuthState();
+      this.closeModal(this.dom.settingsModal);
+      this.showToast('Signed out');
+      this.refreshSettingsStatus();
+    } catch (err) {
+      this.showToast('Logout failed', err.message);
+    }
+  }
+
+  switchSettingsTab(tab) {
+    const signedIn = Boolean(this.authUser);
+    const isAdmin = this.authUser?.role === 'admin';
+    let target = tab;
+    if (!signedIn && (target === 'profile' || target === 'sync' || target === 'account' || target === 'admin')) {
+      target = 'about';
+    }
+    if (!isAdmin && target === 'admin') {
+      target = signedIn ? 'profile' : 'about';
+    }
+    this.activeSettingsTab = target;
+
+    const tabs = [
+      ['profile', this.dom.tabBtnProfile, this.dom.tabPanelProfile, signedIn],
+      ['sync', this.dom.tabBtnSync, this.dom.tabPanelSync, signedIn],
+      ['account', this.dom.tabBtnAccount, this.dom.tabPanelAccount, signedIn],
+      ['admin', this.dom.tabBtnAdmin, this.dom.tabPanelAdmin, isAdmin],
+      ['about', this.dom.tabBtnAbout, this.dom.tabPanelAbout, true]
+    ];
+
+    tabs.forEach(([name, btn, panel, visible]) => {
+      if (btn) {
+        btn.style.display = visible ? 'inline-flex' : 'none';
+        btn.classList.toggle('active', name === target);
+      }
+      if (panel) {
+        panel.style.display = visible && name === target ? 'flex' : 'none';
+      }
+    });
+
+    if (target === 'admin' && isAdmin) {
+      this.loadAdminData();
+    }
+  }
+
+  async refreshSettingsStatus() {
+    const target = this.authUser ? this.authUser.username : this.viewedUsername;
+    const settings = await this.api.getSettings(target);
+    if (!settings) return null;
+    this.settingsCache = settings;
+
+    if (settings.steam?.sync_in_progress || settings.recomplauncher?.sync_in_progress || settings.cloudredirect?.sync_in_progress) {
+      this.startSyncPolling();
+    }
+    return settings;
+  }
+
+  startSyncPolling() {
+    if (this.syncPollTimer) return;
+    let ticks = 0;
+    this.syncPollTimer = setInterval(async () => {
+      ticks += 1;
+      const settings = await this.refreshSettingsStatus();
+      if (!settings) return;
+      const busy = settings.steam?.sync_in_progress || settings.recomplauncher?.sync_in_progress || settings.cloudredirect?.sync_in_progress;
+      if (!busy || ticks >= 60) {
+        clearInterval(this.syncPollTimer);
+        this.syncPollTimer = null;
+        await this.loadData({ silent: true });
+      }
+    }, 3000);
+  }
+
+  async openSettingsModal(requestedTab = null) {
+    await this.refreshAuthState();
+    const defaultTab = requestedTab || (this.authUser ? 'profile' : 'about');
+    this.switchSettingsTab(defaultTab);
+
+    if (this.dom.aboutSignInNotice) {
+      this.dom.aboutSignInNotice.style.display = this.authUser ? 'none' : 'block';
+    }
+
+    if (this.authUser) {
+      this.resetAvatarPreviewInSettings();
+      const settings = (await this.api.getSettings(this.authUser.username)) || this.settingsCache;
+      this.settingsCache = settings;
+
+      if (this.dom.accountIdentitySub) {
+        this.dom.accountIdentitySub.textContent = `Signed in as @${this.authUser.username} (${this.authUser.role.toUpperCase()})`;
+      }
+      if (this.dom.apiKeyStatusPill) {
+        this.dom.apiKeyStatusPill.textContent = this.authUser.has_api_key ? 'ACTIVE' : 'NOT SET';
+        this.dom.apiKeyStatusPill.className = `hud-status-pill ${this.authUser.has_api_key ? 'pill-ok' : 'pill-muted'}`;
+      }
+      if (this.dom.revealedApiKeyBox) this.dom.revealedApiKeyBox.style.display = 'none';
+
+      if (settings) {
+        const p = settings.profile || {};
+        const steam = settings.steam || {};
+        const rl = settings.recomplauncher || {};
+        const cr = settings.cloudredirect || {};
+
+        if (this.dom.settingsUsername) this.dom.settingsUsername.value = p.username ?? this.authUser.display_name;
+        if (this.dom.settingsSlogan) this.dom.settingsSlogan.value = p.slogan ?? '';
+        if (this.dom.settingsSteamProfileUrl) this.dom.settingsSteamProfileUrl.value = p.steam_profile_url || '';
+        if (this.dom.settingsRecompLauncherUrl) this.dom.settingsRecompLauncherUrl.value = p.recomplauncher_profile_url || '';
+
+        if (this.dom.settingsSteamId) this.dom.settingsSteamId.value = steam.steam_id || '';
+        if (this.dom.settingsCooldownSecs) this.dom.settingsCooldownSecs.value = steam.cooldown_secs ?? 300;
+        if (this.dom.settingsSteamApiKey) {
+          this.dom.settingsSteamApiKey.value = '';
+          this.dom.settingsSteamApiKey.placeholder = steam.api_key_configured
+            ? 'Configured (leave blank to keep)'
+            : 'Enter Steam Web API key';
+        }
+        if (this.dom.steamKeyStatusPill) {
+          this.dom.steamKeyStatusPill.textContent = steam.api_key_configured ? 'CONFIGURED' : 'NOT CONFIGURED';
+          this.dom.steamKeyStatusPill.className = `hud-status-pill ${steam.api_key_configured ? 'pill-ok' : 'pill-warn'}`;
+        }
+        if (this.dom.steamSyncMetaText) {
+          const at = steam.last_sync_at ? formatTrophyUnlockTime(steam.last_sync_at) : 'Never';
+          this.dom.steamSyncMetaText.textContent = `Last sync: ${at}${steam.last_sync_message ? ` • ${steam.last_sync_message}` : ''}`;
+        }
+
+        if (this.dom.settingsRlUsername) this.dom.settingsRlUsername.value = rl.username || '';
+        if (this.dom.rlStatusPill) {
+          this.dom.rlStatusPill.textContent = rl.configured ? 'CONFIGURED' : 'NOT CONFIGURED';
+          this.dom.rlStatusPill.className = `hud-status-pill ${rl.configured ? 'pill-ok' : 'pill-warn'}`;
+        }
+        if (this.dom.rlSyncMetaText) {
+          const at = rl.last_sync_at ? formatTrophyUnlockTime(rl.last_sync_at) : 'Never';
+          this.dom.rlSyncMetaText.textContent = `Last sync: ${at}${rl.last_sync_message ? ` • ${rl.last_sync_message}` : ''}`;
+        }
+
+        if (this.dom.settingsCrEndpoint) {
+          this.dom.settingsCrEndpoint.value = cr.endpoint || '';
+          this.dom.settingsCrEndpoint.placeholder = settings.allow_lan_s3
+            ? 'https://s3.example.com or http://192.168.0.100:9000'
+            : 'https://s3.example.com (LAN IPs restricted to Admin)';
+        }
+        if (this.dom.settingsCrBucket) this.dom.settingsCrBucket.value = cr.bucket || '';
+        if (this.dom.settingsCrAccountId) this.dom.settingsCrAccountId.value = cr.account_id || '';
+        if (this.dom.settingsCrAccessKey) {
+          this.dom.settingsCrAccessKey.value = '';
+          this.dom.settingsCrAccessKey.placeholder = cr.access_key_configured ? 'Configured (leave blank to keep)' : 'Enter S3 access key';
+        }
+        if (this.dom.settingsCrSecretKey) {
+          this.dom.settingsCrSecretKey.value = '';
+          this.dom.settingsCrSecretKey.placeholder = cr.secret_key_configured ? 'Configured (leave blank to keep)' : 'Enter S3 secret key';
+        }
+        if (this.dom.crStatusPill) {
+          this.dom.crStatusPill.textContent = cr.configured ? 'CONFIGURED' : 'NOT CONFIGURED';
+          this.dom.crStatusPill.className = `hud-status-pill ${cr.configured ? 'pill-ok' : 'pill-warn'}`;
+        }
+        if (this.dom.crSyncMetaText) {
+          const at = cr.last_sync_at ? formatTrophyUnlockTime(cr.last_sync_at) : 'Never';
+          this.dom.crSyncMetaText.textContent = `Last sync: ${at}${cr.last_sync_message ? ` • ${cr.last_sync_message}` : ''}`;
+        }
+      }
+    }
+
+    this.openModal(this.dom.settingsModal);
+  }
+
+  async saveSettings({ section = 'all' } = {}) {
+    if (!this.authUser) {
+      this.showToast('Sign in required', 'Please sign in to save settings.');
+      return;
+    }
+
+    const payload = {
+      username: this.dom.settingsUsername?.value.trim() ?? '',
+      slogan: this.dom.settingsSlogan?.value.trim() ?? '',
+      steam_profile_url: this.dom.settingsSteamProfileUrl?.value.trim() ?? '',
+      recomplauncher_profile_url: this.dom.settingsRecompLauncherUrl?.value.trim() ?? '',
+      steam_id: this.dom.settingsSteamId?.value.trim() ?? '',
+      steam_sync_cooldown_secs: Number(this.dom.settingsCooldownSecs?.value ?? 300),
+      recomplauncher_username: this.dom.settingsRlUsername?.value.trim() ?? '',
+      cloudredirect_s3_endpoint: this.dom.settingsCrEndpoint?.value.trim() ?? '',
+      cloudredirect_s3_bucket: this.dom.settingsCrBucket?.value.trim() ?? '',
+      cloudredirect_account_id: this.dom.settingsCrAccountId?.value.trim() ?? ''
+    };
+    const steamKey = this.dom.settingsSteamApiKey?.value.trim();
+    if (steamKey) payload.steam_api_key = steamKey;
+    const crAk = this.dom.settingsCrAccessKey?.value.trim();
+    if (crAk) payload.cloudredirect_s3_access_key = crAk;
+    const crSk = this.dom.settingsCrSecretKey?.value.trim();
+    if (crSk) payload.cloudredirect_s3_secret_key = crSk;
+
+    const btn = section === 'profile' ? this.dom.saveProfileBtn : this.dom.settingsSaveBtn;
+    const prevLabel = btn?.textContent || 'Save';
+    if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+
+    try {
+      if (this.avatarBlobReady && this.dom.avatarCanvas) {
+        const blob = await this.canvasToPngBlob(this.dom.avatarCanvas);
+        await this.api.uploadAvatar(blob);
+        this.avatarBlobReady = false;
+      }
+      const updated = await this.api.updateSettings(payload);
+      this.settingsCache = updated;
+      await this.refreshPublicUsers();
+      await this.loadData({ silent: true });
+      this.updateShareEmbedConfig();
+      this.showToast('Settings saved', 'Updated your vault configuration.');
+      this.closeModal(this.dom.settingsModal);
+    } catch (err) {
+      this.showToast('Save failed', err.message);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = prevLabel; }
+    }
+  }
+
+  async forceSyncFromSettingsModal(provider) {
+    if (!this.authUser) {
+      this.showToast('Sign in required');
+      return;
+    }
+    try {
+      let res;
+      if (provider === 'steam') {
+        res = await this.api.syncSteam({ force: true, username: this.authUser.username });
+      } else if (provider === 'recomplauncher') {
+        res = await this.api.triggerRecompLauncherSync({ force: true, username: this.authUser.username });
+      } else {
+        res = await this.api.syncCloudRedirect({ force: true, username: this.authUser.username });
+      }
+      if (res?.status === 'not_configured') {
+        this.showToast('Integration not configured', res.message || 'Check your settings above.');
+        return;
+      }
+      this.startSyncPolling();
+      this.showToast('Sync started', `Running ${provider} sync in background...`);
+      this.closeModal(this.dom.settingsModal);
+    } catch (err) {
+      this.showToast('Sync failed', err.message);
+    }
+  }
+
+  async submitChangePassword() {
+    const current_password = this.dom.accountCurrentPassword?.value || '';
+    const new_password = this.dom.accountNewPassword?.value || '';
+    try {
+      await this.api.changePassword({ current_password, new_password });
+      if (this.dom.accountCurrentPassword) this.dom.accountCurrentPassword.value = '';
+      if (this.dom.accountNewPassword) this.dom.accountNewPassword.value = '';
+      this.showToast('Password updated');
+    } catch (err) {
+      this.showToast('Password update failed', err.message);
+    }
+  }
+
+  async managePersonalApiKey(action) {
+    try {
+      const res = await this.api.manageApiKey(action);
+      if (this.authUser) this.authUser.has_api_key = Boolean(res.has_api_key);
+      if (this.dom.apiKeyStatusPill) {
+        this.dom.apiKeyStatusPill.textContent = res.has_api_key ? 'ACTIVE' : 'NOT SET';
+        this.dom.apiKeyStatusPill.className = `hud-status-pill ${res.has_api_key ? 'pill-ok' : 'pill-muted'}`;
+      }
+      if (res.api_key && this.dom.revealedApiKeyBox && this.dom.revealedApiKeyInput) {
+        this.dom.revealedApiKeyInput.value = res.api_key;
+        this.dom.revealedApiKeyBox.style.display = 'flex';
+        this.showToast('API Key generated', 'Copy it now — it will not be shown again.');
+      } else {
+        if (this.dom.revealedApiKeyBox) this.dom.revealedApiKeyBox.style.display = 'none';
+        this.showToast('API Key revoked');
+      }
+    } catch (err) {
+      this.showToast('API key operation failed', err.message);
+    }
+  }
+
+  async submitPurgeLibrary() {
+    if (!window.confirm('Purge all games and trophies from your vault? Your account and settings will be preserved.')) {
+      return;
+    }
+    try {
+      await this.api.purgeLibrary();
+      await this.loadData();
+      this.showToast('Library purged');
+    } catch (err) {
+      this.showToast('Purge failed', err.message);
+    }
+  }
+
+  async loadAdminData() {
+    try {
+      const [settings, users, invites] = await Promise.all([
+        this.api.getAdminSettings(),
+        this.api.listAdminUsers(),
+        this.api.listInvites()
+      ]);
+
+      if (this.dom.adminRegModeSelect && settings?.registration_mode) {
+        this.dom.adminRegModeSelect.value = settings.registration_mode;
+      }
+      if (this.dom.adminAllowLanS3Checkbox) {
+        this.dom.adminAllowLanS3Checkbox.checked = Boolean(settings?.allow_user_lan_s3);
+      }
+
+      if (this.dom.adminDefaultUserSelect && Array.isArray(users)) {
+        this.dom.adminDefaultUserSelect.innerHTML = '';
+        users.filter(u => !u.disabled).forEach(u => {
+          const opt = document.createElement('option');
+          opt.value = u.username;
+          opt.textContent = `${u.username} (${u.role})`;
+          if (u.username.toLowerCase() === (settings?.default_username || '').toLowerCase()) {
+            opt.selected = true;
+          }
+          this.dom.adminDefaultUserSelect.appendChild(opt);
+        });
+      }
+
+      this.renderAdminUsers(Array.isArray(users) ? users : []);
+      this.renderAdminInvites(Array.isArray(invites) ? invites : []);
+    } catch (err) {
+      this.showToast('Failed loading admin panel', err.message);
+    }
+  }
+
+  renderAdminUsers(users) {
+    const container = this.dom.adminUsersList;
+    if (!container) return;
+    container.innerHTML = '';
+
+    users.forEach(u => {
+      const row = document.createElement('div');
+      row.className = 'hud-admin-row';
+      const isSelf = this.authUser && u.id === this.authUser.id;
+      row.innerHTML = `
+        <div class="hud-admin-row-info">
+          <div class="hud-admin-row-title">
+            <span>${this.escapeHtml(u.username)}</span>
+            <span class="hud-status-pill ${u.role === 'admin' ? 'pill-ok' : 'pill-muted'}">${this.escapeHtml(u.role.toUpperCase())}</span>
+            ${u.disabled ? '<span class="hud-status-pill pill-warn">DISABLED</span>' : ''}
+          </div>
+          <div class="hud-admin-row-sub">${this.escapeHtml(u.display_name)} &bull; ${u.total_games} games</div>
+        </div>
+        <div class="hud-admin-row-actions">
+          <button type="button" class="hud-btn hud-btn-outline hud-btn-sm admin-view-btn">View</button>
+          ${!isSelf ? `
+            <button type="button" class="hud-btn hud-btn-outline hud-btn-sm admin-role-btn">${u.role === 'admin' ? 'Demote' : 'Make Admin'}</button>
+            <button type="button" class="hud-btn hud-btn-outline hud-btn-sm admin-disable-btn">${u.disabled ? 'Enable' : 'Disable'}</button>
+            <button type="button" class="hud-btn hud-btn-danger hud-btn-sm admin-del-btn">Delete</button>
+          ` : '<span class="hud-status-pill pill-muted">YOU</span>'}
+        </div>
+      `;
+
+      row.querySelector('.admin-view-btn')?.addEventListener('click', () => {
+        this.closeModal(this.dom.settingsModal);
+        this.switchShowcaseUser(u.username);
+      });
+      row.querySelector('.admin-role-btn')?.addEventListener('click', async () => {
+        try {
+          await this.api.updateAdminUser(u.id, { role: u.role === 'admin' ? 'user' : 'admin' });
+          this.loadAdminData();
+        } catch (e) { this.showToast('Update failed', e.message); }
+      });
+      row.querySelector('.admin-disable-btn')?.addEventListener('click', async () => {
+        try {
+          await this.api.updateAdminUser(u.id, { disabled: !u.disabled });
+          this.loadAdminData();
+          this.refreshPublicUsers();
+        } catch (e) { this.showToast('Update failed', e.message); }
+      });
+      row.querySelector('.admin-del-btn')?.addEventListener('click', async () => {
+        if (!window.confirm(`Delete user '${u.username}' and all their vault data?`)) return;
+        try {
+          await this.api.deleteAdminUser(u.id);
+          this.loadAdminData();
+          this.refreshPublicUsers();
+          this.showToast('User deleted', u.username);
+        } catch (e) { this.showToast('Delete failed', e.message); }
+      });
+      container.appendChild(row);
+    });
+  }
+
+  renderAdminInvites(invites) {
+    const container = this.dom.adminInvitesList;
+    if (!container) return;
+    container.innerHTML = '';
+    if (invites.length === 0) {
+      container.innerHTML = '<p class="hud-form-help" style="margin:0;">No invite codes created yet.</p>';
+      return;
+    }
+
+    invites.forEach(inv => {
+      const row = document.createElement('div');
+      row.className = 'hud-admin-row';
+      row.innerHTML = `
+        <div class="hud-admin-row-info">
+          <div class="hud-admin-row-title">${this.escapeHtml(inv.code_prefix)}...</div>
+          <div class="hud-admin-row-sub">Uses: ${inv.uses_count} / ${inv.max_uses}${inv.label ? ` • ${this.escapeHtml(inv.label)}` : ''}</div>
+        </div>
+        <div class="hud-admin-row-actions">
+          <button type="button" class="hud-btn hud-btn-danger hud-btn-sm admin-del-inv-btn">Revoke</button>
+        </div>
+      `;
+      row.querySelector('.admin-del-inv-btn')?.addEventListener('click', async () => {
+        try {
+          await this.api.deleteInvite(inv.id);
+          this.loadAdminData();
+        } catch (e) { this.showToast('Failed revoking invite', e.message); }
+      });
+      container.appendChild(row);
+    });
+  }
+
+  async submitAdminSaveSettings() {
+    try {
+      const res = await this.api.updateAdminSettings({
+        registration_mode: this.dom.adminRegModeSelect?.value,
+        default_username: this.dom.adminDefaultUserSelect?.value,
+        allow_user_lan_s3: Boolean(this.dom.adminAllowLanS3Checkbox?.checked)
+      });
+      this.registrationMode = res.registration_mode;
+      this.defaultUsername = res.default_username;
+      this.updateAuthHeaderUi();
+      this.refreshPublicUsers();
+      this.showToast('Server policies saved');
+    } catch (err) {
+      this.showToast('Failed saving policies', err.message);
+    }
+  }
+
+  async submitAdminCreateUser() {
+    const username = this.dom.adminNewUsername?.value.trim() || '';
+    const password = this.dom.adminNewPassword?.value || '';
+    const role = this.dom.adminNewRole?.value || 'user';
+    try {
+      await this.api.createAdminUser({ username, password, role });
+      if (this.dom.adminNewUsername) this.dom.adminNewUsername.value = '';
+      if (this.dom.adminNewPassword) this.dom.adminNewPassword.value = '';
+      this.loadAdminData();
+      this.refreshPublicUsers();
+      this.showToast('User created', username);
+    } catch (err) {
+      this.showToast('Create user failed', err.message);
+    }
+  }
+
+  async submitAdminCreateInvite() {
+    try {
+      const res = await this.api.createInvite({ max_uses: 1, expires_in_days: 7 });
+      if (res.invite_code && this.dom.revealedInviteBox && this.dom.revealedInviteInput) {
+        this.dom.revealedInviteInput.value = res.invite_code;
+        this.dom.revealedInviteBox.style.display = 'flex';
+      }
+      this.loadAdminData();
+      this.showToast('Invite created', 'Copy it before closing Settings.');
+    } catch (err) {
+      this.showToast('Create invite failed', err.message);
+    }
+  }
+
+  // Avatar & Utilities
+  resetAvatarPreviewInSettings() {
+    this.avatarBlobReady = false;
+    const canvas = this.dom.avatarCanvas;
+    const ctx = canvas?.getContext('2d');
+    if (canvas && ctx) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      canvas.style.display = 'none';
+    }
+    if (this.dom.avatarDropHint) this.dom.avatarDropHint.style.display = 'flex';
+    if (this.dom.avatarFileInput) this.dom.avatarFileInput.value = '';
+    if (
+      this.dom.personaAvatarImg &&
+      this.dom.personaAvatarImg.style.display !== 'none' &&
+      this.dom.personaAvatarImg.complete &&
+      this.dom.personaAvatarImg.naturalWidth > 0 &&
+      canvas && ctx
+    ) {
+      try {
+        ctx.drawImage(this.dom.personaAvatarImg, 0, 0, 256, 256);
+        canvas.style.display = 'block';
+        if (this.dom.avatarDropHint) this.dom.avatarDropHint.style.display = 'none';
+      } catch (_) {}
+    }
+  }
+
+  canvasToPngBlob(canvas) {
+    return new Promise((resolve, reject) => {
+      if (!canvas) return reject(new Error('Avatar canvas not available'));
+      canvas.toBlob(blob => (blob ? resolve(blob) : reject(new Error('Failed generating PNG'))), 'image/png');
+    });
+  }
+
+  handleAvatarFile(file) {
+    if (!file || !file.type.startsWith('image/')) {
+      this.showToast('Please select a valid image file');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = this.dom.avatarCanvas;
+        if (!canvas) return;
+        const ctx = canvas.getContext('2d');
+        const size = 256;
+        canvas.width = size;
+        canvas.height = size;
+        const minDim = Math.min(img.width, img.height);
+        const sx = (img.width - minDim) / 2;
+        const sy = (img.height - minDim) / 2;
+        ctx.clearRect(0, 0, size, size);
+        ctx.drawImage(img, sx, sy, minDim, minDim, 0, 0, size, size);
+        canvas.style.display = 'block';
+        if (this.dom.avatarDropHint) this.dom.avatarDropHint.style.display = 'none';
+        this.avatarBlobReady = true;
+      };
+      img.src = e.target.result;
+    };
+    reader.readAsDataURL(file);
+  }
+
+  async saveAvatar() {
+    if (!this.authUser) return this.showToast('Sign in required');
+    if (!this.avatarBlobReady || !this.dom.avatarCanvas) {
+      return this.showToast('Choose an image first');
+    }
+    try {
+      const blob = await this.canvasToPngBlob(this.dom.avatarCanvas);
+      await this.api.uploadAvatar(blob);
+      this.avatarBlobReady = false;
+      await this.loadData({ silent: true });
+      this.showToast('Avatar uploaded');
+    } catch (err) {
+      this.showToast('Upload failed', err.message);
+    }
+  }
+
+  async deleteAvatar() {
+    if (!this.authUser) return this.showToast('Sign in required');
+    try {
+      await this.api.deleteAvatar();
+      this.avatarBlobReady = false;
+      this.resetAvatarPreviewInSettings();
+      await this.loadData({ silent: true });
+      this.showToast('Avatar removed');
+    } catch (err) {
+      this.showToast('Remove failed', err.message);
+    }
+  }
+
+  async copyTextToClipboard(text, message = 'Copied!') {
+    try {
+      if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(text);
       } else {
-        // Fallback for non-https or older browser contexts
-        const textarea = document.createElement('textarea');
-        textarea.value = text;
-        textarea.style.position = 'fixed';
-        textarea.style.opacity = '0';
-        document.body.appendChild(textarea);
-        textarea.select();
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
         document.execCommand('copy');
-        document.body.removeChild(textarea);
+        document.body.removeChild(ta);
       }
       this.showToast(message, text);
     } catch (err) {
-      console.warn('[TrophyVault] Clipboard write failed:', err);
-      this.showToast('Failed to copy to clipboard', String(err));
+      this.showToast('Copy failed', String(err));
     }
   }
 
-  /**
-   * Display interactive toast notification
-   */
   showToast(title, body = '') {
     if (!this.dom.toastContainer) return;
-
     const toast = document.createElement('div');
     toast.className = 'hud-toast';
     toast.innerHTML = `
@@ -1306,21 +1877,16 @@ class TrophyVaultApp {
       </div>
       <div class="hud-toast-body">
         <span class="hud-toast-title">${this.escapeHtml(title)}</span>
-        ${body ? `<span class="hud-toast-msg">${this.escapeHtml(body.slice(0, 50))}${body.length > 50 ? '...' : ''}</span>` : ''}
+        ${body ? `<span class="hud-toast-msg">${this.escapeHtml(body.slice(0, 60))}${body.length > 60 ? '...' : ''}</span>` : ''}
       </div>
     `;
-
     this.dom.toastContainer.appendChild(toast);
-
     setTimeout(() => {
       toast.classList.add('fade-out');
       setTimeout(() => toast.remove(), 300);
     }, 3000);
   }
 
-  /**
-   * Modal management
-   */
   openModal(modal) {
     if (!modal) return;
     modal.style.display = 'flex';
@@ -1333,629 +1899,6 @@ class TrophyVaultApp {
     document.body.style.overflow = '';
   }
 
-  /**
-   * Reset/populate the embedded avatar crop canvas inside Settings Modal
-   */
-  resetAvatarPreviewInSettings() {
-    this.avatarBlobReady = false;
-    const canvas = this.dom.avatarCanvas;
-    const ctx = canvas?.getContext('2d');
-    if (canvas && ctx) {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      canvas.style.display = 'none';
-    }
-    if (this.dom.avatarDropHint) this.dom.avatarDropHint.style.display = 'flex';
-    if (this.dom.avatarFileInput) this.dom.avatarFileInput.value = '';
-
-    // If an avatar is currently loaded on the page, draw it as the initial canvas preview
-    if (
-      this.dom.personaAvatarImg &&
-      this.dom.personaAvatarImg.style.display !== 'none' &&
-      this.dom.personaAvatarImg.complete &&
-      this.dom.personaAvatarImg.naturalWidth > 0
-    ) {
-      try {
-        if (canvas && ctx) {
-          ctx.drawImage(this.dom.personaAvatarImg, 0, 0, 256, 256);
-          canvas.style.display = 'block';
-          if (this.dom.avatarDropHint) this.dom.avatarDropHint.style.display = 'none';
-        }
-      } catch (_) {}
-    }
-  }
-
-  /**
-   * Convert canvas contents to PNG Blob
-   */
-  canvasToPngBlob(canvas) {
-    return new Promise((resolve, reject) => {
-      if (!canvas) {
-        reject(new Error('Avatar canvas not available'));
-        return;
-      }
-      canvas.toBlob((blob) => {
-        if (!blob) {
-          reject(new Error('Failed to generate image blob'));
-        } else {
-          resolve(blob);
-        }
-      }, 'image/png');
-    });
-  }
-
-  /**
-   * Process and auto-fit selected avatar file to square canvas
-   */
-  handleAvatarFile(file) {
-    if (!file || !file.type.startsWith('image/')) {
-      this.showToast('Please select a valid image file', 'error');
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = this.dom.avatarCanvas;
-        if (!canvas) return;
-        const ctx = canvas.getContext('2d');
-        const size = 256;
-        canvas.width = size;
-        canvas.height = size;
-
-        // Auto center-crop and fit to square canvas
-        const minDim = Math.min(img.width, img.height);
-        const sx = (img.width - minDim) / 2;
-        const sy = (img.height - minDim) / 2;
-
-        ctx.clearRect(0, 0, size, size);
-        ctx.drawImage(img, sx, sy, minDim, minDim, 0, 0, size, size);
-
-        canvas.style.display = 'block';
-        if (this.dom.avatarDropHint) this.dom.avatarDropHint.style.display = 'none';
-        this.avatarBlobReady = true;
-      };
-      img.src = e.target.result;
-    };
-    reader.readAsDataURL(file);
-  }
-
-  /**
-   * Upload and save custom profile avatar from Settings Modal
-   */
-  async saveAvatar() {
-    const password = this.dom.settingsAdminPassword?.value.trim();
-    if (!password) {
-      this.showToast('Admin Password required', 'Enter Admin Password to upload avatar.');
-      this.dom.settingsAdminPassword?.focus();
-      return;
-    }
-
-    if (!this.avatarBlobReady || !this.dom.avatarCanvas) {
-      this.showToast('Please choose an image file first', 'Select or drop an image before uploading.');
-      return;
-    }
-
-    const saveBtn = this.dom.avatarSaveBtn;
-    if (saveBtn) {
-      saveBtn.disabled = true;
-      saveBtn.textContent = 'Uploading...';
-    }
-
-    try {
-      const blob = await this.canvasToPngBlob(this.dom.avatarCanvas);
-      await this.api.uploadAvatar(blob, password);
-      sessionStorage.setItem('trophyvault_admin_pass', password);
-      this.avatarBlobReady = false;
-
-      if (this.dom.personaAvatarImg) {
-        this.dom.personaAvatarImg.src = `/api/avatar?t=${Date.now()}`;
-        this.dom.personaAvatarImg.style.display = 'block';
-        if (this.dom.personaInitial) this.dom.personaInitial.style.display = 'none';
-      }
-
-      this.showToast('Avatar updated successfully!');
-      this.refreshSettingsStatus();
-      this.updateShareEmbedConfig();
-    } catch (err) {
-      console.error('[TrophyVault] Upload avatar failed:', err);
-      this.showToast('Failed to upload avatar', err.message || 'Check Admin Password');
-    } finally {
-      if (saveBtn) {
-        saveBtn.disabled = false;
-        saveBtn.textContent = 'Upload Avatar';
-      }
-    }
-  }
-
-  /**
-   * Delete custom profile avatar from Settings Modal
-   */
-  async deleteAvatar() {
-    const password = this.dom.settingsAdminPassword?.value.trim();
-    if (!password) {
-      this.showToast('Admin Password required', 'Enter Admin Password to remove avatar.');
-      this.dom.settingsAdminPassword?.focus();
-      return;
-    }
-
-    const delBtn = this.dom.avatarDeleteBtn;
-    if (delBtn) {
-      delBtn.disabled = true;
-      delBtn.textContent = 'Removing...';
-    }
-
-    try {
-      await this.api.deleteAvatar(password);
-      sessionStorage.setItem('trophyvault_admin_pass', password);
-      this.avatarBlobReady = false;
-
-      if (this.dom.personaAvatarImg) {
-        this.dom.personaAvatarImg.style.display = 'none';
-      }
-      if (this.dom.personaInitial) {
-        this.dom.personaInitial.style.display = 'block';
-      }
-      const canvas = this.dom.avatarCanvas;
-      const ctx = canvas?.getContext('2d');
-      if (canvas && ctx) {
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        canvas.style.display = 'none';
-      }
-      if (this.dom.avatarDropHint) this.dom.avatarDropHint.style.display = 'flex';
-      if (this.dom.avatarFileInput) this.dom.avatarFileInput.value = '';
-
-      this.showToast('Custom avatar removed successfully');
-      this.refreshSettingsStatus();
-      this.updateShareEmbedConfig();
-    } catch (err) {
-      console.error('[TrophyVault] Delete avatar failed:', err);
-      this.showToast('Failed to remove avatar', err.message || 'Check Admin Password');
-    } finally {
-      if (delBtn) {
-        delBtn.disabled = false;
-        delBtn.textContent = 'Remove Avatar';
-      }
-    }
-  }
-
-  /**
-   * Fetch and cache Settings status
-   */
-  async refreshSettingsStatus() {
-    const cachedPass = sessionStorage.getItem('trophyvault_admin_pass') || '';
-    const settings = await this.api.getSettings(cachedPass);
-    if (!settings) return null;
-    this.settingsCache = settings;
-
-    if (settings.steam?.sync_in_progress) {
-      this.setSteamSyncUiState(true);
-      this.startSyncPolling();
-    } else if (this.steamSyncActive) {
-      this.setSteamSyncUiState(false);
-    }
-
-    if (settings.recomplauncher?.sync_in_progress) {
-      this.recompLauncherSyncActive = true;
-      this.startSyncPolling();
-    }
-    if (settings.cloudredirect?.sync_in_progress) {
-      this.cloudRedirectSyncActive = true;
-      this.startSyncPolling();
-    }
-    return settings;
-  }
-
-  /**
-   * Update visual state of the Sync Steam button
-   */
-  setSteamSyncUiState(syncing) {
-    this.steamSyncActive = syncing;
-    if (this.dom.syncSteamBtn) {
-      this.dom.syncSteamBtn.classList.toggle('syncing', syncing);
-      this.dom.syncSteamBtn.disabled = syncing;
-    }
-    if (this.dom.syncSteamBtnText) {
-      this.dom.syncSteamBtnText.textContent = syncing ? 'Syncing...' : 'Sync Steam';
-    }
-  }
-
-  /**
-   * Poll settings status while a background sync is active (SSE backup)
-   */
-  startSyncPolling() {
-    if (this.syncPollTimer) return;
-    let ticks = 0;
-    this.syncPollTimer = setInterval(async () => {
-      ticks += 1;
-      const cachedPass = sessionStorage.getItem('trophyvault_admin_pass') || '';
-      const settings = await this.api.getSettings(cachedPass);
-      if (settings) {
-        this.settingsCache = settings;
-        const steamBusy = Boolean(settings.steam?.sync_in_progress);
-        const rlBusy = Boolean(settings.recomplauncher?.sync_in_progress);
-        const crBusy = Boolean(settings.cloudredirect?.sync_in_progress);
-
-        if (!steamBusy && this.steamSyncActive) {
-          this.setSteamSyncUiState(false);
-          await this.loadData({ silent: true });
-          if (settings.steam?.last_sync_status === 'ok') {
-            this.showToast('Steam library synced!', settings.steam?.last_sync_message || '');
-          } else if (settings.steam?.last_sync_status === 'error') {
-            this.showToast('Steam sync failed', settings.steam?.last_sync_message || 'Check Settings');
-          }
-        }
-
-        if (!rlBusy && this.recompLauncherSyncActive) {
-          this.recompLauncherSyncActive = false;
-          await this.loadData({ silent: true });
-          if (settings.recomplauncher?.last_sync_status === 'ok') {
-            this.showToast('RecompLauncher synced!', settings.recomplauncher?.last_sync_message || '');
-          } else if (settings.recomplauncher?.last_sync_status === 'error') {
-            this.showToast('RecompLauncher sync failed', settings.recomplauncher?.last_sync_message || 'Check Settings');
-          }
-        }
-
-        if (!crBusy && this.cloudRedirectSyncActive) {
-          this.cloudRedirectSyncActive = false;
-          await this.loadData({ silent: true });
-          if (settings.cloudredirect?.last_sync_status === 'ok') {
-            this.showToast('CloudRedirect S3 synced!', settings.cloudredirect?.last_sync_message || '');
-          } else if (settings.cloudredirect?.last_sync_status === 'error') {
-            this.showToast('CloudRedirect sync failed', settings.cloudredirect?.last_sync_message || 'Check Settings');
-          }
-        }
-
-        if (!steamBusy && !rlBusy && !crBusy) {
-          clearInterval(this.syncPollTimer);
-          this.syncPollTimer = null;
-          return;
-        }
-      }
-      if (ticks >= 60) {
-        clearInterval(this.syncPollTimer);
-        this.syncPollTimer = null;
-        this.setSteamSyncUiState(false);
-        this.recompLauncherSyncActive = false;
-        this.cloudRedirectSyncActive = false;
-      }
-    }, 3000);
-  }
-
-  /**
-   * Trigger non-blocking RecompLauncher sync on dashboard open or manual click
-   */
-  async triggerRecompLauncherAutoSync({ auto = true, force = false, password = '' } = {}) {
-    try {
-      const res = await this.api.syncRecompLauncher({ force, password });
-      if (res.status === 'started' || res.status === 'in_progress') {
-        this.recompLauncherSyncActive = true;
-        this.startSyncPolling();
-        if (!auto) {
-          this.showToast('RecompLauncher sync started', 'Fetching tracked recomp games & trophies...');
-        }
-      } else if (res.status === 'cooldown' && !auto) {
-        const secs = res.cooldown_remaining_secs || 0;
-        const mins = Math.floor(secs / 60);
-        const rem = secs % 60;
-        const waitText = mins > 0 ? `${mins}m ${rem}s` : `${rem}s`;
-        this.showToast('RecompLauncher sync on cooldown', `Next auto-sync in ${waitText} (use Settings for Force Sync).`);
-      } else if (res.status === 'not_configured' && !auto) {
-        this.showToast('RecompLauncher not configured', 'Enter your RecompLauncher username in Settings.');
-      }
-    } catch (err) {
-      if (!auto) {
-        this.showToast('RecompLauncher sync failed', err.message || 'Unknown error');
-      }
-    }
-  }
-
-  /**
-   * Trigger non-blocking CloudRedirect RustFS S3 sync on dashboard open or manual click
-   */
-  async triggerCloudRedirectAutoSync({ auto = true, force = false, password = '' } = {}) {
-    try {
-      const res = await this.api.syncCloudRedirect({ force, password });
-      if (res.status === 'started' || res.status === 'in_progress') {
-        this.cloudRedirectSyncActive = true;
-        this.startSyncPolling();
-        if (!auto) {
-          this.showToast('CloudRedirect sync started', 'Reading RustFS S3 stats & unlocking achievements...');
-        }
-      } else if (res.status === 'cooldown' && !auto) {
-        const secs = res.cooldown_remaining_secs || 0;
-        const mins = Math.floor(secs / 60);
-        const rem = secs % 60;
-        const waitText = mins > 0 ? `${mins}m ${rem}s` : `${rem}s`;
-        this.showToast('CloudRedirect sync on cooldown', `Next auto-sync in ${waitText} (use Settings for Force Sync).`);
-      } else if (res.status === 'not_configured' && !auto) {
-        this.showToast('CloudRedirect S3 not configured', 'Configure RustFS S3 endpoint, bucket, account ID, and keys in Settings.');
-      }
-    } catch (err) {
-      if (!auto) {
-        this.showToast('CloudRedirect sync failed', err.message || 'Unknown error');
-      }
-    }
-  }
-
-  /**
-   * Trigger non-blocking Steam sync on dashboard open/refresh or manual click
-   */
-  async triggerSteamAutoSync({ auto = true, force = false, password = '' } = {}) {
-    try {
-      const res = await this.api.syncSteam({ force, password });
-      if (res.status === 'started' || res.status === 'in_progress') {
-        this.setSteamSyncUiState(true);
-        this.startSyncPolling();
-        if (!auto) {
-          this.showToast('Steam sync started', 'Fetching games & trophies in background...');
-        }
-      } else if (res.status === 'cooldown' && !auto) {
-        const secs = res.cooldown_remaining_secs || 0;
-        const mins = Math.floor(secs / 60);
-        const rem = secs % 60;
-        const waitText = mins > 0 ? `${mins}m ${rem}s` : `${rem}s`;
-        this.showToast('Steam sync on cooldown', `Next auto-sync in ${waitText} (use Settings for Force Sync).`);
-      } else if (res.status === 'not_configured' && !auto) {
-        this.showToast('Steam API key missing', 'Configure your Steam API key in Settings.');
-        this.openSettingsModal();
-      }
-    } catch (err) {
-      if (!auto) {
-        this.showToast('Steam sync failed', err.message || 'Unknown error');
-      }
-    }
-  }
-
-  /**
-   * Open Admin-Protected Settings Modal
-   */
-  async openSettingsModal() {
-    this.resetAvatarPreviewInSettings();
-
-    const settings = (await this.refreshSettingsStatus()) || this.settingsCache;
-    if (settings) {
-      const profile = settings.profile || {};
-      const steam = settings.steam || {};
-      const rl = settings.recomplauncher || {};
-      const cr = settings.cloudredirect || {};
-
-      if (this.dom.settingsUsername) {
-        this.dom.settingsUsername.value = profile.username ?? this.stats?.username ?? 'MohandL3G';
-      }
-      if (this.dom.settingsSlogan) {
-        this.dom.settingsSlogan.value = profile.slogan ?? this.stats?.slogan ?? '';
-      }
-      if (this.dom.settingsSteamProfileUrl) {
-        this.dom.settingsSteamProfileUrl.value = profile.steam_profile_url || '';
-      }
-      if (this.dom.settingsRecompLauncherUrl) {
-        this.dom.settingsRecompLauncherUrl.value = profile.recomplauncher_profile_url || '';
-      }
-
-      if (this.dom.settingsSteamId) this.dom.settingsSteamId.value = steam.steam_id || '76561198423209668';
-      if (this.dom.settingsCooldownSecs) this.dom.settingsCooldownSecs.value = steam.cooldown_secs ?? 300;
-
-      if (this.dom.settingsSteamApiKey) {
-        this.dom.settingsSteamApiKey.value = '';
-        this.dom.settingsSteamApiKey.placeholder = steam.api_key_configured
-          ? 'Configured (leave blank to keep existing key)'
-          : 'Enter Steam Web API key';
-      }
-
-      if (this.dom.steamKeyStatusPill) {
-        this.dom.steamKeyStatusPill.textContent = steam.api_key_configured ? 'CONFIGURED' : 'NOT CONFIGURED';
-        this.dom.steamKeyStatusPill.className = `hud-status-pill ${steam.api_key_configured ? 'pill-ok' : 'pill-warn'}`;
-      }
-
-      if (this.dom.steamSyncMetaText) {
-        const lastAt = steam.last_sync_at ? formatTrophyUnlockTime(steam.last_sync_at) : 'Never';
-        const msg = steam.last_sync_message ? ` • ${steam.last_sync_message}` : '';
-        this.dom.steamSyncMetaText.textContent = `Last sync: ${lastAt}${msg}`;
-      }
-
-      if (this.dom.settingsRlUsername) {
-        this.dom.settingsRlUsername.value = rl.username || '';
-      }
-      if (this.dom.rlStatusPill) {
-        this.dom.rlStatusPill.textContent = rl.configured ? 'CONFIGURED' : 'NOT CONFIGURED';
-        this.dom.rlStatusPill.className = `hud-status-pill ${rl.configured ? 'pill-ok' : 'pill-warn'}`;
-      }
-      if (this.dom.rlSyncMetaText) {
-        const lastAt = rl.last_sync_at ? formatTrophyUnlockTime(rl.last_sync_at) : 'Never';
-        const msg = rl.last_sync_message ? ` • ${rl.last_sync_message}` : '';
-        this.dom.rlSyncMetaText.textContent = `Last sync: ${lastAt}${msg}`;
-      }
-
-      if (this.dom.settingsCrEndpoint) {
-        this.dom.settingsCrEndpoint.value = cr.endpoint || '';
-        this.dom.settingsCrEndpoint.placeholder = (!cr.endpoint && cr.configured)
-          ? 'Hidden (enter Admin Password & reopen to view)'
-          : 'http://192.168.0.100:9000';
-      }
-      if (this.dom.settingsCrBucket) {
-        this.dom.settingsCrBucket.value = cr.bucket || '';
-        this.dom.settingsCrBucket.placeholder = (!cr.bucket && cr.configured)
-          ? 'Hidden (admin auth required)'
-          : 'cloudredirect';
-      }
-      if (this.dom.settingsCrAccountId) {
-        this.dom.settingsCrAccountId.value = cr.account_id || '';
-        this.dom.settingsCrAccountId.placeholder = (!cr.account_id && cr.configured)
-          ? 'Hidden (admin auth required)'
-          : '462943940';
-      }
-      if (this.dom.settingsCrAccessKey) {
-        this.dom.settingsCrAccessKey.value = '';
-        this.dom.settingsCrAccessKey.placeholder = cr.access_key_configured
-          ? 'Configured (leave blank to keep existing key)'
-          : 'Enter S3 access key';
-      }
-      if (this.dom.settingsCrSecretKey) {
-        this.dom.settingsCrSecretKey.value = '';
-        this.dom.settingsCrSecretKey.placeholder = cr.secret_key_configured
-          ? 'Configured (leave blank to keep existing secret)'
-          : 'Enter S3 secret key';
-      }
-      if (this.dom.crStatusPill) {
-        this.dom.crStatusPill.textContent = cr.configured ? 'CONFIGURED' : 'NOT CONFIGURED';
-        this.dom.crStatusPill.className = `hud-status-pill ${cr.configured ? 'pill-ok' : 'pill-warn'}`;
-      }
-      if (this.dom.crSyncMetaText) {
-        const lastAt = cr.last_sync_at ? formatTrophyUnlockTime(cr.last_sync_at) : 'Never';
-        const msg = cr.last_sync_message ? ` • ${cr.last_sync_message}` : '';
-        this.dom.crSyncMetaText.textContent = `Last sync: ${lastAt}${msg}`;
-      }
-    } else {
-      if (this.dom.settingsUsername) {
-        this.dom.settingsUsername.value = this.stats?.username ?? 'MohandL3G';
-      }
-      if (this.dom.settingsSlogan) {
-        this.dom.settingsSlogan.value = this.stats?.slogan ?? '';
-      }
-    }
-
-    const cachedPass = sessionStorage.getItem('trophyvault_admin_pass');
-    if (this.dom.settingsAdminPassword && cachedPass) {
-      this.dom.settingsAdminPassword.value = cachedPass;
-    }
-
-    this.openModal(this.dom.settingsModal);
-  }
-
-  /**
-   * Save Website Settings (Profile, Links, Avatar, Steam, RecompLauncher, CloudRedirect S3)
-   */
-  async saveSettings() {
-    const password = this.dom.settingsAdminPassword?.value.trim();
-    if (!password) {
-      this.showToast('Admin Password required', 'Enter Admin Password to save settings.');
-      this.dom.settingsAdminPassword?.focus();
-      return;
-    }
-
-    const username = this.dom.settingsUsername?.value.trim() ?? '';
-    const slogan = this.dom.settingsSlogan?.value.trim() ?? '';
-
-    const payload = {
-      username,
-      slogan,
-      steam_profile_url: this.dom.settingsSteamProfileUrl?.value.trim() ?? '',
-      recomplauncher_profile_url: this.dom.settingsRecompLauncherUrl?.value.trim() ?? '',
-      steam_id: this.dom.settingsSteamId?.value.trim() || '76561198423209668',
-      steam_sync_cooldown_secs: Number(this.dom.settingsCooldownSecs?.value ?? 300),
-      recomplauncher_username: this.dom.settingsRlUsername?.value.trim() ?? '',
-      cloudredirect_s3_endpoint: this.dom.settingsCrEndpoint?.value.trim() ?? '',
-      cloudredirect_s3_bucket: this.dom.settingsCrBucket?.value.trim() ?? '',
-      cloudredirect_account_id: this.dom.settingsCrAccountId?.value.trim() ?? '',
-    };
-
-    const steamKey = this.dom.settingsSteamApiKey?.value.trim();
-    if (steamKey) payload.steam_api_key = steamKey;
-
-    const crAccessKey = this.dom.settingsCrAccessKey?.value.trim();
-    if (crAccessKey) payload.cloudredirect_s3_access_key = crAccessKey;
-
-    const crSecretKey = this.dom.settingsCrSecretKey?.value.trim();
-    if (crSecretKey) payload.cloudredirect_s3_secret_key = crSecretKey;
-
-    const btn = this.dom.settingsSaveBtn;
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = 'Saving...';
-    }
-
-    try {
-      // If user cropped a new avatar image, upload it alongside settings
-      if (this.avatarBlobReady && this.dom.avatarCanvas) {
-        const blob = await this.canvasToPngBlob(this.dom.avatarCanvas);
-        await this.api.uploadAvatar(blob, password);
-        this.avatarBlobReady = false;
-
-        if (this.dom.personaAvatarImg) {
-          this.dom.personaAvatarImg.src = `/api/avatar?t=${Date.now()}`;
-          this.dom.personaAvatarImg.style.display = 'block';
-          if (this.dom.personaInitial) this.dom.personaInitial.style.display = 'none';
-        }
-      }
-
-      const updated = await this.api.updateSettings(payload, password);
-      sessionStorage.setItem('trophyvault_admin_pass', password);
-      this.settingsCache = updated;
-
-      const savedUsername = updated?.profile?.username || username || 'MohandL3G';
-      const savedSlogan = updated?.profile?.slogan ?? slogan;
-      if (this.stats) {
-        this.stats.username = savedUsername;
-        this.stats.slogan = savedSlogan;
-        this.stats.links = {
-          steam_url: updated?.profile?.steam_profile_url || '',
-          recomplauncher_url: updated?.profile?.recomplauncher_profile_url || '',
-        };
-      }
-      this.renderHeaderAndHero();
-
-      this.showToast('Settings saved', 'Configuration persisted to SQLite.');
-      this.closeModal(this.dom.settingsModal);
-      this.updateShareEmbedConfig();
-    } catch (err) {
-      this.showToast('Failed to save settings', err.message || 'Check Admin Password');
-    } finally {
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = 'Save Settings';
-      }
-    }
-  }
-
-  /**
-   * Force immediate Steam sync from Settings Modal
-   */
-  async forceSyncFromSettingsModal() {
-    const password = this.dom.settingsAdminPassword?.value.trim();
-    if (!password) {
-      this.showToast('Admin Password required', 'Enter Admin Password to force sync.');
-      this.dom.settingsAdminPassword?.focus();
-      return;
-    }
-    sessionStorage.setItem('trophyvault_admin_pass', password);
-    this.closeModal(this.dom.settingsModal);
-    await this.triggerSteamAutoSync({ auto: false, force: true, password });
-  }
-
-  /**
-   * Force immediate RecompLauncher sync from Settings Modal
-   */
-  async forceSyncRecompLauncherFromSettingsModal() {
-    const password = this.dom.settingsAdminPassword?.value.trim();
-    if (!password) {
-      this.showToast('Admin Password required', 'Enter Admin Password to force sync RecompLauncher.');
-      this.dom.settingsAdminPassword?.focus();
-      return;
-    }
-    sessionStorage.setItem('trophyvault_admin_pass', password);
-    this.closeModal(this.dom.settingsModal);
-    await this.triggerRecompLauncherAutoSync({ auto: false, force: true, password });
-  }
-
-  /**
-   * Force immediate CloudRedirect RustFS S3 sync from Settings Modal
-   */
-  async forceSyncCloudRedirectFromSettingsModal() {
-    const password = this.dom.settingsAdminPassword?.value.trim();
-    if (!password) {
-      this.showToast('Admin Password required', 'Enter Admin Password to force sync CloudRedirect.');
-      this.dom.settingsAdminPassword?.focus();
-      return;
-    }
-    sessionStorage.setItem('trophyvault_admin_pass', password);
-    this.closeModal(this.dom.settingsModal);
-    await this.triggerCloudRedirectAutoSync({ auto: false, force: true, password });
-  }
-
-  /**
-   * XML / HTML string escaping helper
-   */
   escapeHtml(str) {
     if (!str) return '';
     return String(str)
@@ -1967,7 +1910,6 @@ class TrophyVaultApp {
   }
 }
 
-// Instantiate and boot app on DOMContentLoaded
 window.addEventListener('DOMContentLoaded', () => {
   const app = new TrophyVaultApp();
   app.init();

@@ -695,9 +695,8 @@ fn build_uniform_schema_trophies(schema: &[SteamSchemaAchievement], all_unlocked
     trophies
 }
 
-/// Runs a full Steam Web API sync and updates `AppState`, SQLite (`games`, `trophies`, `metadata`),
-/// and broadcasts SSE update notifications.
-pub async fn run_steam_sync(state: SharedState, force: bool) -> SteamSyncOutcome {
+/// Runs a full Steam Web API sync for `user_id` and updates SQLite and SSE subscribers.
+pub async fn run_steam_sync(state: SharedState, user_id: i64, force: bool) -> SteamSyncOutcome {
     let (
         api_key,
         steam_id,
@@ -709,29 +708,38 @@ pub async fn run_steam_sync(state: SharedState, force: bool) -> SteamSyncOutcome
         existing_games_snapshot,
     ) = {
         let guard = state.read().await;
+        let Some(vault) = guard.vault(user_id) else {
+            return SteamSyncOutcome::NotConfigured {
+                message: "User account not found".to_string(),
+            };
+        };
         let now = current_timestamp();
-        let remaining = guard.cooldown_remaining_secs(now);
-        let key = guard.settings.steam_api_key.clone().unwrap_or_default();
+        let remaining = vault.cooldown_remaining_secs(now);
+        let key = vault.settings.steam_api_key.clone().unwrap_or_default();
         (
             key,
-            guard.settings.steam_id.clone(),
-            guard.settings.steam_api_base_url.clone(),
-            guard.settings.steam_sync_cooldown_secs,
+            vault.settings.steam_id.clone(),
+            vault.settings.steam_api_base_url.clone(),
+            vault.settings.steam_sync_cooldown_secs,
             remaining,
-            Arc::clone(&guard.sync_in_progress),
-            Arc::clone(&guard.sync_lock),
-            guard.database.games.clone(),
+            Arc::clone(&vault.sync_in_progress),
+            Arc::clone(&vault.sync_lock),
+            vault.database.games.clone(),
         )
     };
 
-    if api_key.trim().is_empty() {
+    if api_key.trim().is_empty() || steam_id.trim().is_empty() {
         return SteamSyncOutcome::NotConfigured {
-            message: "STEAM_API_KEY is not configured".to_string(),
+            message: "STEAM_API_KEY or STEAM_ID is not configured".to_string(),
         };
     }
 
     if !force && cooldown_remaining > 0 {
-        let last_sync_at = state.read().await.last_steam_sync_at;
+        let last_sync_at = state
+            .read()
+            .await
+            .vault(user_id)
+            .and_then(|v| v.last_steam_sync_at);
         return SteamSyncOutcome::Cooldown {
             cooldown_remaining_secs: cooldown_remaining,
             cooldown_secs,
@@ -751,15 +759,17 @@ pub async fn run_steam_sync(state: SharedState, force: bool) -> SteamSyncOutcome
 
     // Re-check cooldown inside the lock in case another sync just completed
     if !force {
-        let now = current_timestamp();
-        let remaining = state.read().await.cooldown_remaining_secs(now);
-        if remaining > 0 {
-            let last_sync_at = state.read().await.last_steam_sync_at;
-            return SteamSyncOutcome::Cooldown {
-                cooldown_remaining_secs: remaining,
-                cooldown_secs,
-                last_sync_at,
-            };
+        let guard = state.read().await;
+        if let Some(vault) = guard.vault(user_id) {
+            let now = current_timestamp();
+            let remaining = vault.cooldown_remaining_secs(now);
+            if remaining > 0 {
+                return SteamSyncOutcome::Cooldown {
+                    cooldown_remaining_secs: remaining,
+                    cooldown_secs,
+                    last_sync_at: vault.last_steam_sync_at,
+                };
+            }
         }
     }
 
@@ -767,7 +777,7 @@ pub async fn run_steam_sync(state: SharedState, force: bool) -> SteamSyncOutcome
         Ok(c) => c,
         Err(e) => {
             let msg = e.to_string();
-            record_sync_failure(&state, &msg).await;
+            record_sync_failure(&state, user_id, &msg).await;
             return SteamSyncOutcome::Failed { message: msg };
         }
     };
@@ -787,7 +797,7 @@ pub async fn run_steam_sync(state: SharedState, force: bool) -> SteamSyncOutcome
         Err(err) => {
             let msg = err.to_string();
             tracing::error!("Steam GetOwnedGames failed for {}: {}", steam_id, msg);
-            record_sync_failure(&state, &msg).await;
+            record_sync_failure(&state, user_id, &msg).await;
             return SteamSyncOutcome::Failed { message: msg };
         }
     };
@@ -886,10 +896,15 @@ pub async fn run_steam_sync(state: SharedState, force: bool) -> SteamSyncOutcome
         })
         .filter(|s| !s.is_empty());
 
-    // 5. Merge into latest AppState database snapshot and persist atomically to SQLite
+    // 5. Merge into latest user database snapshot and persist atomically to SQLite
     let mut db_to_save = {
         let guard = state.read().await;
-        guard.database.clone()
+        let Some(vault) = guard.vault(user_id) else {
+            return SteamSyncOutcome::Failed {
+                message: "User account was removed during sync".to_string(),
+            };
+        };
+        vault.database.clone()
     };
 
     for owned in &owned_games {
@@ -982,11 +997,11 @@ pub async fn run_steam_sync(state: SharedState, force: bool) -> SteamSyncOutcome
 
     {
         let guard = state.read().await;
-        if let Err(e) = guard.save_db_atomic(&db_to_save) {
+        if let Err(e) = guard.save_user_db_atomic(user_id, &db_to_save) {
             let msg = format!("Failed to save synced Steam database to SQLite: {}", e);
             tracing::error!("{}", msg);
             drop(guard);
-            record_sync_failure(&state, &msg).await;
+            record_sync_failure(&state, user_id, &msg).await;
             return SteamSyncOutcome::Failed { message: msg };
         }
     }
@@ -998,21 +1013,24 @@ pub async fn run_steam_sync(state: SharedState, force: bool) -> SteamSyncOutcome
 
     {
         let mut write_guard = state.write().await;
-        write_guard.database = db_to_save;
-        write_guard.last_modified = std::time::SystemTime::now();
-        write_guard.last_steam_sync_at = Some(now);
-        write_guard.last_steam_sync_status = Some("ok".to_string());
-        write_guard.last_steam_sync_message = Some(summary_msg.clone());
-        if let Some(ref p) = persona_name {
-            write_guard.steam_persona_name = Some(p.clone());
+        let conn_arc = Arc::clone(&write_guard.conn);
+        if let Some(vault) = write_guard.vault_mut(user_id) {
+            vault.database = db_to_save;
+            vault.last_modified = std::time::SystemTime::now();
+            vault.last_steam_sync_at = Some(now);
+            vault.last_steam_sync_status = Some("ok".to_string());
+            vault.last_steam_sync_message = Some(summary_msg.clone());
+            if let Some(ref p) = persona_name {
+                vault.steam_persona_name = Some(p.clone());
+            }
+            if let Some(ref av) = avatar_url {
+                vault.steam_avatar_url = Some(av.clone());
+            }
+            if let Err(e) = vault.persist_sync_metadata(&conn_arc) {
+                tracing::warn!("Failed to persist Steam sync metadata: {}", e);
+            }
         }
-        if let Some(ref av) = avatar_url {
-            write_guard.steam_avatar_url = Some(av.clone());
-        }
-        if let Err(e) = write_guard.persist_sync_metadata() {
-            tracing::warn!("Failed to persist Steam sync metadata: {}", e);
-        }
-        write_guard.broadcast_update();
+        write_guard.broadcast_update(user_id);
     }
 
     tracing::info!("{}", summary_msg);
@@ -1027,12 +1045,15 @@ pub async fn run_steam_sync(state: SharedState, force: bool) -> SteamSyncOutcome
     })
 }
 
-async fn record_sync_failure(state: &SharedState, message: &str) {
+async fn record_sync_failure(state: &SharedState, user_id: i64, message: &str) {
     let scrubbed = scrub_url_secrets(message);
     let mut write_guard = state.write().await;
-    write_guard.last_steam_sync_status = Some("error".to_string());
-    write_guard.last_steam_sync_message = Some(scrubbed);
-    let _ = write_guard.persist_sync_metadata();
+    let conn_arc = Arc::clone(&write_guard.conn);
+    if let Some(vault) = write_guard.vault_mut(user_id) {
+        vault.last_steam_sync_status = Some("error".to_string());
+        vault.last_steam_sync_message = Some(scrubbed);
+        let _ = vault.persist_sync_metadata(&conn_arc);
+    }
 }
 
 #[cfg(test)]

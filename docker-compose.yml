@@ -13,7 +13,7 @@ services:
       - .env
     environment:
       - PORT=5050
-      - ADMIN_PASSWORD=${ADMIN_PASSWORD:?ADMIN_PASSWORD must be set in .env}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
       - DATABASE_PATH=/data/trophyvault.db
       - AVATAR_PATH=/data/avatar.png
     volumes:

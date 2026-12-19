@@ -114,9 +114,9 @@ body.hud-body {
 .hud-app {
   position: relative;
   z-index: 1;
-  max-width: 1440px;
+  max-width: 1680px;
   margin: 0 auto;
-  padding: 0 24px 60px;
+  padding: 0 24px 48px;
   display: flex;
   flex-direction: column;
   min-height: 100vh;
@@ -888,11 +888,11 @@ body.hud-body {
   color: var(--cyan);
 }
 
-/* Games Grid View */
+/* Games Grid View (6 columns on desktop) */
 .hud-games-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
-  gap: 20px;
+  grid-template-columns: repeat(auto-fill, minmax(238px, 1fr));
+  gap: 18px;
 }
 
 .hud-game-card {
@@ -915,7 +915,7 @@ body.hud-body {
 }
 
 .hud-card-banner {
-  height: 135px;
+  aspect-ratio: 460 / 215;
   width: 100%;
   position: relative;
   background: #161b22;
@@ -2411,4 +2411,216 @@ body.hud-body {
 .hud-profile-link-pill.link-recomp:hover {
   border-color: rgba(0, 255, 136, 0.7);
   box-shadow: 0 0 14px rgba(0, 255, 136, 0.22);
+}
+
+/* First-Time Setup Screen */
+.hud-setup-screen {
+  position: relative;
+  z-index: 2;
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.hud-setup-card {
+  width: 100%;
+  max-width: 480px;
+  background: var(--bg-card);
+  backdrop-filter: blur(14px);
+  border: 1px solid var(--border-cyan);
+  border-radius: var(--radius-lg);
+  padding: 32px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.65), 0 0 30px rgba(0, 240, 255, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.hud-setup-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.hud-setup-desc {
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+  line-height: 1.5;
+  margin: 0;
+}
+
+.hud-setup-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.hud-btn-block {
+  width: 100%;
+  justify-content: center;
+}
+
+/* User Switcher in Header */
+.hud-user-switcher {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 4px 8px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+  margin-left: 6px;
+}
+
+.hud-user-switcher:focus {
+  outline: none;
+  border-color: var(--cyan);
+}
+
+/* Auth Modal & Tabs */
+.hud-auth-modal-card {
+  max-width: 460px;
+  padding: 28px;
+}
+
+.hud-tabs-bar {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 14px 0 18px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-muted);
+}
+
+.hud-tab-btn {
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  border-radius: var(--radius-sm);
+  padding: 7px 14px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.hud-tab-btn:hover {
+  color: #fff;
+  border-color: var(--border-cyan);
+}
+
+.hud-tab-btn.active {
+  background: rgba(0, 240, 255, 0.14);
+  border-color: var(--cyan);
+  color: var(--cyan);
+  box-shadow: 0 0 12px rgba(0, 240, 255, 0.18);
+}
+
+.hud-settings-tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* Secret Reveal, Checkboxes & Admin Lists */
+.hud-secret-reveal {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(0, 240, 255, 0.06);
+  border: 1px solid var(--border-cyan);
+  border-radius: var(--radius-sm);
+  padding: 8px;
+}
+
+.hud-checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.hud-checkbox-row input[type="checkbox"] {
+  accent-color: var(--cyan);
+  width: 16px;
+  height: 16px;
+}
+
+.hud-admin-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.hud-admin-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  background: rgba(13, 17, 23, 0.65);
+  border: 1px solid var(--border-muted);
+  border-radius: var(--radius-sm);
+}
+
+.hud-admin-row-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hud-admin-row-title {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.hud-admin-row-sub {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+.hud-admin-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* About Section inside Settings */
+.hud-about-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.hud-about-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.hud-about-details p {
+  color: var(--text-secondary);
+  font-size: 0.88rem;
+  line-height: 1.55;
+  margin: 0 0 14px;
+}
+
+.hud-about-links {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }

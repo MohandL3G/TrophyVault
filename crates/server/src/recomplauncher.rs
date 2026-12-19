@@ -508,26 +508,32 @@ impl Drop for SyncInProgressGuard {
     }
 }
 
-/// Runs a RecompLauncher public profile sync and updates `AppState`, SQLite, and SSE subscribers.
+/// Runs a RecompLauncher public profile sync and updates the target user's vault, SQLite, and SSE subscribers.
 pub async fn run_recomplauncher_sync(
     state: SharedState,
+    user_id: i64,
     force: bool,
 ) -> RecompLauncherSyncOutcome {
     let (base_url, username, cooldown_secs, cooldown_remaining, sync_flag, sync_lock) = {
         let guard = state.read().await;
+        let Some(vault) = guard.vault(user_id) else {
+            return RecompLauncherSyncOutcome::NotConfigured {
+                message: "User account not found".to_string(),
+            };
+        };
         let now = current_timestamp();
-        let remaining = guard.recomplauncher_cooldown_remaining_secs(now);
+        let remaining = vault.recomplauncher_cooldown_remaining_secs(now);
         (
-            guard.settings.recomplauncher_api_base_url.clone(),
-            guard
+            vault.settings.recomplauncher_api_base_url.clone(),
+            vault
                 .settings
                 .recomplauncher_username
                 .clone()
                 .unwrap_or_default(),
-            guard.settings.steam_sync_cooldown_secs,
+            vault.settings.steam_sync_cooldown_secs,
             remaining,
-            Arc::clone(&guard.recomplauncher_sync_in_progress),
-            Arc::clone(&guard.recomplauncher_sync_lock),
+            Arc::clone(&vault.recomplauncher_sync_in_progress),
+            Arc::clone(&vault.recomplauncher_sync_lock),
         )
     };
 
@@ -539,7 +545,11 @@ pub async fn run_recomplauncher_sync(
     }
 
     if !force && cooldown_remaining > 0 {
-        let last_sync_at = state.read().await.last_recomplauncher_sync_at;
+        let last_sync_at = state
+            .read()
+            .await
+            .vault(user_id)
+            .and_then(|v| v.last_recomplauncher_sync_at);
         return RecompLauncherSyncOutcome::Cooldown {
             cooldown_remaining_secs: cooldown_remaining,
             cooldown_secs,
@@ -557,15 +567,17 @@ pub async fn run_recomplauncher_sync(
     let _sync_mutex_guard = sync_lock.lock().await;
 
     if !force {
-        let now = current_timestamp();
-        let remaining = state.read().await.recomplauncher_cooldown_remaining_secs(now);
-        if remaining > 0 {
-            let last_sync_at = state.read().await.last_recomplauncher_sync_at;
-            return RecompLauncherSyncOutcome::Cooldown {
-                cooldown_remaining_secs: remaining,
-                cooldown_secs,
-                last_sync_at,
-            };
+        let guard = state.read().await;
+        if let Some(vault) = guard.vault(user_id) {
+            let now = current_timestamp();
+            let remaining = vault.recomplauncher_cooldown_remaining_secs(now);
+            if remaining > 0 {
+                return RecompLauncherSyncOutcome::Cooldown {
+                    cooldown_remaining_secs: remaining,
+                    cooldown_secs,
+                    last_sync_at: vault.last_recomplauncher_sync_at,
+                };
+            }
         }
     }
 
@@ -573,7 +585,7 @@ pub async fn run_recomplauncher_sync(
         Ok(c) => c,
         Err(e) => {
             let msg = e.to_string();
-            record_recomplauncher_sync_failure(&state, &msg).await;
+            record_recomplauncher_sync_failure(&state, user_id, &msg).await;
             return RecompLauncherSyncOutcome::Failed { message: msg };
         }
     };
@@ -583,7 +595,7 @@ pub async fn run_recomplauncher_sync(
         Err(e) => {
             let msg = e.to_string();
             tracing::error!("RecompLauncher profile fetch failed: {}", msg);
-            record_recomplauncher_sync_failure(&state, &msg).await;
+            record_recomplauncher_sync_failure(&state, user_id, &msg).await;
             return RecompLauncherSyncOutcome::Failed { message: msg };
         }
     };
@@ -595,7 +607,12 @@ pub async fn run_recomplauncher_sync(
 
     let mut db_to_save = {
         let guard = state.read().await;
-        guard.database.clone()
+        let Some(vault) = guard.vault(user_id) else {
+            return RecompLauncherSyncOutcome::Failed {
+                message: "User account was removed during sync".to_string(),
+            };
+        };
+        vault.database.clone()
     };
 
     for game in &games {
@@ -609,14 +626,14 @@ pub async fn run_recomplauncher_sync(
 
     {
         let guard = state.read().await;
-        if let Err(e) = guard.save_db_atomic(&db_to_save) {
+        if let Err(e) = guard.save_user_db_atomic(user_id, &db_to_save) {
             let msg = format!(
                 "Failed to save synced RecompLauncher database to SQLite: {}",
                 e
             );
             tracing::error!("{}", msg);
             drop(guard);
-            record_recomplauncher_sync_failure(&state, &msg).await;
+            record_recomplauncher_sync_failure(&state, user_id, &msg).await;
             return RecompLauncherSyncOutcome::Failed { message: msg };
         }
     }
@@ -633,15 +650,18 @@ pub async fn run_recomplauncher_sync(
 
     {
         let mut write_guard = state.write().await;
-        write_guard.database = db_to_save;
-        write_guard.last_modified = std::time::SystemTime::now();
-        write_guard.last_recomplauncher_sync_at = Some(now);
-        write_guard.last_recomplauncher_sync_status = Some("ok".to_string());
-        write_guard.last_recomplauncher_sync_message = Some(summary_msg.clone());
-        if let Err(e) = write_guard.persist_recomplauncher_sync_metadata() {
-            tracing::warn!("Failed to persist RecompLauncher sync metadata: {}", e);
+        let conn_arc = Arc::clone(&write_guard.conn);
+        if let Some(vault) = write_guard.vault_mut(user_id) {
+            vault.database = db_to_save;
+            vault.last_modified = std::time::SystemTime::now();
+            vault.last_recomplauncher_sync_at = Some(now);
+            vault.last_recomplauncher_sync_status = Some("ok".to_string());
+            vault.last_recomplauncher_sync_message = Some(summary_msg.clone());
+            if let Err(e) = vault.persist_recomplauncher_sync_metadata(&conn_arc) {
+                tracing::warn!("Failed to persist RecompLauncher sync metadata: {}", e);
+            }
         }
-        write_guard.broadcast_update();
+        write_guard.broadcast_update(user_id);
     }
 
     tracing::info!("{}", summary_msg);
@@ -655,12 +675,15 @@ pub async fn run_recomplauncher_sync(
     })
 }
 
-async fn record_recomplauncher_sync_failure(state: &SharedState, message: &str) {
+async fn record_recomplauncher_sync_failure(state: &SharedState, user_id: i64, message: &str) {
     let scrubbed = scrub_url_secrets(message);
     let mut write_guard = state.write().await;
-    write_guard.last_recomplauncher_sync_status = Some("error".to_string());
-    write_guard.last_recomplauncher_sync_message = Some(scrubbed);
-    let _ = write_guard.persist_recomplauncher_sync_metadata();
+    let conn_arc = Arc::clone(&write_guard.conn);
+    if let Some(vault) = write_guard.vault_mut(user_id) {
+        vault.last_recomplauncher_sync_status = Some("error".to_string());
+        vault.last_recomplauncher_sync_message = Some(scrubbed);
+        let _ = vault.persist_recomplauncher_sync_metadata(&conn_arc);
+    }
 }
 
 #[cfg(test)]

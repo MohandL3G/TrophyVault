@@ -688,8 +688,12 @@ impl Drop for SyncInProgressGuard {
     }
 }
 
-/// Runs CloudRedirect RustFS sync, merges monotonically into `LibraryDatabase`, and notifies SSE.
-pub async fn run_cloudredirect_sync(state: SharedState, force: bool) -> CloudRedirectSyncOutcome {
+/// Runs CloudRedirect RustFS sync for `user_id`, merges monotonically into user's library, and notifies SSE.
+pub async fn run_cloudredirect_sync(
+    state: SharedState,
+    user_id: i64,
+    force: bool,
+) -> CloudRedirectSyncOutcome {
     let (
         endpoint,
         bucket,
@@ -703,43 +707,51 @@ pub async fn run_cloudredirect_sync(state: SharedState, force: bool) -> CloudRed
         cooldown_remaining,
         sync_flag,
         sync_lock,
+        allow_lan_s3,
     ) = {
         let guard = state.read().await;
+        let allow_lan = guard.user_allows_lan_s3(user_id);
+        let Some(vault) = guard.vault(user_id) else {
+            return CloudRedirectSyncOutcome::NotConfigured {
+                message: "User account not found".to_string(),
+            };
+        };
         let now = current_timestamp();
-        let remaining = guard.cloudredirect_cooldown_remaining_secs(now);
+        let remaining = vault.cloudredirect_cooldown_remaining_secs(now);
         (
-            guard
+            vault
                 .settings
                 .cloudredirect_s3_endpoint
                 .clone()
                 .unwrap_or_default(),
-            guard
+            vault
                 .settings
                 .cloudredirect_s3_bucket
                 .clone()
                 .unwrap_or_default(),
-            guard
+            vault
                 .settings
                 .cloudredirect_account_id
                 .clone()
                 .unwrap_or_default(),
-            guard
+            vault
                 .settings
                 .cloudredirect_s3_access_key
                 .clone()
                 .unwrap_or_default(),
-            guard
+            vault
                 .settings
                 .cloudredirect_s3_secret_key
                 .clone()
                 .unwrap_or_default(),
-            guard.settings.steam_api_key.clone(),
-            guard.settings.steam_api_base_url.clone(),
-            guard.settings.steam_store_base_url.clone(),
-            guard.settings.steam_sync_cooldown_secs,
+            vault.settings.steam_api_key.clone(),
+            vault.settings.steam_api_base_url.clone(),
+            vault.settings.steam_store_base_url.clone(),
+            vault.settings.steam_sync_cooldown_secs,
             remaining,
-            Arc::clone(&guard.cloudredirect_sync_in_progress),
-            Arc::clone(&guard.cloudredirect_sync_lock),
+            Arc::clone(&vault.cloudredirect_sync_in_progress),
+            Arc::clone(&vault.cloudredirect_sync_lock),
+            allow_lan,
         )
     };
 
@@ -754,8 +766,17 @@ pub async fn run_cloudredirect_sync(state: SharedState, force: bool) -> CloudRed
         };
     }
 
+    if let Err(reason) = crate::security::validate_s3_endpoint_with_policy(&endpoint, allow_lan_s3) {
+        record_cloudredirect_sync_failure(&state, user_id, &reason).await;
+        return CloudRedirectSyncOutcome::Failed { message: reason };
+    }
+
     if !force && cooldown_remaining > 0 {
-        let last_sync_at = state.read().await.last_cloudredirect_sync_at;
+        let last_sync_at = state
+            .read()
+            .await
+            .vault(user_id)
+            .and_then(|v| v.last_cloudredirect_sync_at);
         return CloudRedirectSyncOutcome::Cooldown {
             cooldown_remaining_secs: cooldown_remaining,
             cooldown_secs,
@@ -773,15 +794,17 @@ pub async fn run_cloudredirect_sync(state: SharedState, force: bool) -> CloudRed
     let _sync_mutex_guard = sync_lock.lock().await;
 
     if !force {
-        let now = current_timestamp();
-        let remaining = state.read().await.cloudredirect_cooldown_remaining_secs(now);
-        if remaining > 0 {
-            let last_sync_at = state.read().await.last_cloudredirect_sync_at;
-            return CloudRedirectSyncOutcome::Cooldown {
-                cooldown_remaining_secs: remaining,
-                cooldown_secs,
-                last_sync_at,
-            };
+        let guard = state.read().await;
+        if let Some(vault) = guard.vault(user_id) {
+            let now = current_timestamp();
+            let remaining = vault.cloudredirect_cooldown_remaining_secs(now);
+            if remaining > 0 {
+                return CloudRedirectSyncOutcome::Cooldown {
+                    cooldown_remaining_secs: remaining,
+                    cooldown_secs,
+                    last_sync_at: vault.last_cloudredirect_sync_at,
+                };
+            }
         }
     }
 
@@ -789,7 +812,7 @@ pub async fn run_cloudredirect_sync(state: SharedState, force: bool) -> CloudRed
         Ok(c) => c,
         Err(e) => {
             let msg = e.to_string();
-            record_cloudredirect_sync_failure(&state, &msg).await;
+            record_cloudredirect_sync_failure(&state, user_id, &msg).await;
             return CloudRedirectSyncOutcome::Failed { message: msg };
         }
     };
@@ -799,15 +822,20 @@ pub async fn run_cloudredirect_sync(state: SharedState, force: bool) -> CloudRed
         Err(e) => {
             let msg = e.to_string();
             tracing::error!("CloudRedirect master stats fetch failed: {}", msg);
-            record_cloudredirect_sync_failure(&state, &msg).await;
+            record_cloudredirect_sync_failure(&state, user_id, &msg).await;
             return CloudRedirectSyncOutcome::Failed { message: msg };
         }
     };
 
     let (existing_ids, needs_trophies_ids): (HashSet<String>, HashSet<String>) = {
         let guard = state.read().await;
-        let all_ids = guard.database.games.keys().cloned().collect();
-        let empty_trophies = guard
+        let Some(vault) = guard.vault(user_id) else {
+            return CloudRedirectSyncOutcome::Failed {
+                message: "User account was removed during sync".to_string(),
+            };
+        };
+        let all_ids = vault.database.games.keys().cloned().collect();
+        let empty_trophies = vault
             .database
             .games
             .iter()
@@ -827,7 +855,7 @@ pub async fn run_cloudredirect_sync(state: SharedState, force: bool) -> CloudRed
         Ok(c) => c,
         Err(e) => {
             let msg = scrub_url_secrets(&format!("HTTP client initialization failed: {}", e.without_url()));
-            record_cloudredirect_sync_failure(&state, &msg).await;
+            record_cloudredirect_sync_failure(&state, user_id, &msg).await;
             return CloudRedirectSyncOutcome::Failed { message: msg };
         }
     };
@@ -907,7 +935,12 @@ pub async fn run_cloudredirect_sync(state: SharedState, force: bool) -> CloudRed
 
     let mut db_to_save = {
         let guard = state.read().await;
-        guard.database.clone()
+        let Some(vault) = guard.vault(user_id) else {
+            return CloudRedirectSyncOutcome::Failed {
+                message: "User account was removed during sync".to_string(),
+            };
+        };
+        vault.database.clone()
     };
 
     for (appid_str, entry, per_game, resolved) in &results {
@@ -928,14 +961,14 @@ pub async fn run_cloudredirect_sync(state: SharedState, force: bool) -> CloudRed
 
     {
         let guard = state.read().await;
-        if let Err(e) = guard.save_db_atomic(&db_to_save) {
+        if let Err(e) = guard.save_user_db_atomic(user_id, &db_to_save) {
             let msg = format!(
                 "Failed to save synced CloudRedirect database to SQLite: {}",
                 e
             );
             tracing::error!("{}", msg);
             drop(guard);
-            record_cloudredirect_sync_failure(&state, &msg).await;
+            record_cloudredirect_sync_failure(&state, user_id, &msg).await;
             return CloudRedirectSyncOutcome::Failed { message: msg };
         }
     }
@@ -947,15 +980,18 @@ pub async fn run_cloudredirect_sync(state: SharedState, force: bool) -> CloudRed
 
     {
         let mut write_guard = state.write().await;
-        write_guard.database = db_to_save;
-        write_guard.last_modified = std::time::SystemTime::now();
-        write_guard.last_cloudredirect_sync_at = Some(now);
-        write_guard.last_cloudredirect_sync_status = Some("ok".to_string());
-        write_guard.last_cloudredirect_sync_message = Some(summary_msg.clone());
-        if let Err(e) = write_guard.persist_cloudredirect_sync_metadata() {
-            tracing::warn!("Failed to persist CloudRedirect sync metadata: {}", e);
+        let conn_arc = Arc::clone(&write_guard.conn);
+        if let Some(vault) = write_guard.vault_mut(user_id) {
+            vault.database = db_to_save;
+            vault.last_modified = std::time::SystemTime::now();
+            vault.last_cloudredirect_sync_at = Some(now);
+            vault.last_cloudredirect_sync_status = Some("ok".to_string());
+            vault.last_cloudredirect_sync_message = Some(summary_msg.clone());
+            if let Err(e) = vault.persist_cloudredirect_sync_metadata(&conn_arc) {
+                tracing::warn!("Failed to persist CloudRedirect sync metadata: {}", e);
+            }
         }
-        write_guard.broadcast_update();
+        write_guard.broadcast_update(user_id);
     }
 
     tracing::info!("{}", summary_msg);
@@ -968,12 +1004,15 @@ pub async fn run_cloudredirect_sync(state: SharedState, force: bool) -> CloudRed
     })
 }
 
-async fn record_cloudredirect_sync_failure(state: &SharedState, message: &str) {
+async fn record_cloudredirect_sync_failure(state: &SharedState, user_id: i64, message: &str) {
     let scrubbed = scrub_url_secrets(message);
     let mut write_guard = state.write().await;
-    write_guard.last_cloudredirect_sync_status = Some("error".to_string());
-    write_guard.last_cloudredirect_sync_message = Some(scrubbed);
-    let _ = write_guard.persist_cloudredirect_sync_metadata();
+    let conn_arc = Arc::clone(&write_guard.conn);
+    if let Some(vault) = write_guard.vault_mut(user_id) {
+        vault.last_cloudredirect_sync_status = Some("error".to_string());
+        vault.last_cloudredirect_sync_message = Some(scrubbed);
+        let _ = vault.persist_cloudredirect_sync_metadata(&conn_arc);
+    }
 }
 
 #[cfg(test)]
